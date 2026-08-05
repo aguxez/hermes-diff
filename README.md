@@ -210,6 +210,17 @@ The mock supports `--no-workspace` (contract-gap path), `--drop-after N`
 (connection-loss reconciliation), `--reject STATUS` (HTTP error mapping),
 `--word-delay N` (busy-lock testing).
 
+## Commit conventions
+
+Every commit is one logic unit of work with a single-line message:
+`<prefix>: <lowercase imperative summary>` (max 72 chars). Allowed prefixes:
+`chore`, `feat`, `fix`, `test`, `docs`, `refactor`, `perf`, `build`, `ci`,
+`revert`. Full rules in `AGENTS.md`.
+
+The `commit-msg` hook enforces the format. Install it once per clone:
+
+    git config core.hooksPath scripts/hooks
+
 ## Deferred (out of scope for the MVP)
 
 Draft PR creation, GitHub authentication and comment sync, applying code
