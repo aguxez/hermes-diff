@@ -1,0 +1,679 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as React from 'react';
+import { Diff } from 'react-diff-view';
+import type { DiffFile, DiffSnapshot, ReviewThread, OperationView, WorktreeState } from '../../src/shared';
+import { api, ApiError } from '../api';
+import {
+  toRdvHunks,
+  fileTokens,
+  threadWidgetKey,
+  changeToAnchor,
+  anchorLabel,
+  fileHeader,
+  type RdvHunk,
+  type RdvChange,
+  type Anchor,
+} from '../diff-utils';
+import { SessionPicker } from './SessionPicker';
+
+interface ComposerState {
+  file: string;
+  anchor: Anchor;
+}
+
+function statusClass(f: DiffFile): string {
+  switch (f.status) {
+    case 'added': return 'status-a';
+    case 'deleted': return 'status-d';
+    case 'renamed': return 'status-r';
+    case 'untracked': return 'status-u';
+    default: return 'status-m';
+  }
+}
+
+// ---- thread widget --------------------------------------------------------
+function ThreadBox({
+  t,
+  onChanged,
+  canAsk,
+}: {
+  t: ReviewThread;
+  onChanged: () => void;
+  canAsk: boolean;
+}) {
+  const [reply, setReply] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const act = async (fn: () => Promise<unknown>) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await fn();
+      onChanged();
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="thread-box">
+      <div className="meta">
+        <span className="mono">{t.side} line {t.currentLine ?? t.originalLine}</span>
+        {t.hunkHeader && <span className="mono"> {t.hunkHeader}</span>}
+        {t.needsReview && <span className="badge warn" style={{ marginLeft: 6 }}>needs review</span>}
+        {t.resolved && <span className="badge ok" style={{ marginLeft: 6 }}>resolved</span>}
+        {t.state === 'submitted' && <span className="badge dim" style={{ marginLeft: 6 }}>submitted</span>}
+      </div>
+      {t.anchorNote && <div className="faint" style={{ fontSize: 11, marginBottom: 4 }}>anchor: {t.anchorNote}</div>}
+      {t.messages.map((m) => (
+        <div key={m.id} className={`msg ${m.role}`}>
+          <span className="who">{m.role === 'hermes' ? 'Hermes' : 'You'}:</span> {m.body}
+        </div>
+      ))}
+      {err && <div className="error-text">{err}</div>}
+      {!t.resolved && (
+        <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+          <input
+            placeholder="Reply…"
+            value={reply}
+            onChange={(e) => setReply(e.target.value)}
+            style={{ flex: 1 }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && reply.trim()) void act(() => api.reply(t.id, reply.trim()).then(() => setReply('')));
+            }}
+          />
+          <button disabled={busy || !reply.trim()} onClick={() => void act(() => api.reply(t.id, reply.trim()).then(() => setReply('')))}>
+            Reply
+          </button>
+        </div>
+      )}
+      <div className="thread-actions">
+        {t.resolved ? (
+          <button disabled={busy} onClick={() => void act(() => api.reopen(t.id))}>Reopen</button>
+        ) : (
+          <button disabled={busy} onClick={() => void act(() => api.resolve(t.id))}>Resolve</button>
+        )}
+        {canAsk && (
+          <AskButton
+            kind="thread"
+            target={t.id}
+            label={`Ask Hermes about line ${t.currentLine ?? t.originalLine}`}
+            onDone={onChanged}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ThreadChip({
+  t,
+  expanded,
+  onClick,
+}: {
+  t: ReviewThread;
+  expanded: boolean;
+  onClick: () => void;
+}) {
+  const cls = t.needsReview ? 'thread-chip needs-review' : t.resolved ? 'thread-chip resolved' : 'thread-chip';
+  const label = t.needsReview ? '?' : t.resolved ? '✓' : `${t.messages.length}`;
+  return (
+    <button className={cls} onClick={onClick} title={`${t.messages.length} comment(s)${t.needsReview ? ' — needs review' : ''}`}>
+      {label}{expanded ? ' ▾' : ''}
+    </button>
+  );
+}
+
+// ---- ask modal -------------------------------------------------------------
+function AskButton({
+  kind,
+  target,
+  label,
+  onDone,
+  disabled,
+}: {
+  kind: 'thread' | 'worktree';
+  target: string;
+  label: string;
+  onDone: () => void;
+  disabled?: boolean;
+}) {
+  const [open, setOpen] = useState(false);
+  const [q, setQ] = useState('');
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const send = async () => {
+    if (!q.trim()) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      if (kind === 'thread') await api.askThread(target, q.trim());
+      else await api.askWorktree(target, q.trim());
+      setOpen(false);
+      setQ('');
+      onDone();
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <button disabled={disabled} onClick={() => setOpen(true)}>{label}</button>
+      {open && (
+        <div className="modal-backdrop" onClick={() => setOpen(false)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-head">
+              <h3>Ask Hermes</h3>
+              <button onClick={() => setOpen(false)}>✕</button>
+            </div>
+            <div className="modal-body">
+              <p className="muted" style={{ fontSize: 12, marginTop: 0 }}>
+                Sent only to the linked session, with the worktree/diff identity and this thread's context.
+                Other draft comments are never included.
+              </p>
+              <textarea
+                value={q}
+                onChange={(e) => setQ(e.target.value)}
+                placeholder="Your question about this code…"
+                style={{ width: '100%' }}
+              />
+              {err && <div className="error-text">{err}</div>}
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 8 }}>
+                <button onClick={() => setOpen(false)}>Cancel</button>
+                <button className="primary" disabled={busy || !q.trim()} onClick={() => void send()}>
+                  {busy ? 'Sending…' : 'Send to Hermes'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+// ---- composer ----------------------------------------------------------------
+function Composer({
+  file,
+  anchor,
+  onCancel,
+  onSaved,
+}: {
+  file: string;
+  anchor: Anchor;
+  onCancel: () => void;
+  onSaved: () => void;
+}) {
+  const [text, setText] = useState('');
+  const [side, setSide] = useState<'old' | 'new'>(anchor.side);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const isContext = anchor.change.type === 'normal';
+
+  const save = async () => {
+    if (!text.trim()) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.addThread(
+        (window as unknown as { __wtId: string }).__wtId,
+        { file, side, line: anchor.line, text: text.trim() },
+      );
+      onSaved();
+    } catch (e) {
+      setErr(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="composer">
+      {isContext ? (
+        <div className="side-toggle">
+          Comment on:
+          <label><input type="radio" checked={side === 'old'} onChange={() => setSide('old')} /> old line {anchor.change.oldLineNumber}</label>
+          <label><input type="radio" checked={side === 'new'} onChange={() => setSide('new')} /> new line {anchor.change.newLineNumber}</label>
+        </div>
+      ) : (
+        <div className="side-toggle">{anchorLabel(anchor)}</div>
+      )}
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        placeholder="Leave a review comment (draft, stays local until you submit)…"
+      />
+      {err && <div className="err">{err}</div>}
+      <div className="actions">
+        <button onClick={onCancel}>Cancel</button>
+        <button className="primary" disabled={busy || !text.trim()} onClick={() => void save()}>
+          {busy ? 'Saving…' : 'Add draft comment'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// Minimal TokenNode shape for the renderToken callback. Token trees come from
+// refractor via react-diff-view's tokenize; rendered as React elements only.
+type TokenNodeLike = {
+  type: string;
+  tagName?: string;
+  properties?: Record<string, unknown>;
+  value?: string;
+  children?: TokenNodeLike[];
+};
+
+function renderToken(
+  token: TokenNodeLike,
+  renderDefault: (token: TokenNodeLike, index: number) => React.ReactNode,
+  index: number,
+): React.ReactNode {
+  if (token.type === 'text') return renderDefault(token, index);
+  const tagName = token.tagName ?? 'span';
+  const cls = Array.isArray(token.properties?.className)
+    ? (token.properties!.className as string[]).join(' ')
+    : undefined;
+  return React.createElement(tagName, { key: index, className: cls }, (token.children ?? []).map((c, i) => renderDefault(c, i)));
+}
+
+// ---- diff block --------------------------------------------------------------
+function DiffBlock({
+  file,
+  threads,
+  onThreadsChanged,
+  canAsk,
+}: {
+  file: DiffFile;
+  threads: ReviewThread[];
+  onThreadsChanged: () => void;
+  canAsk: boolean;
+}) {
+  const [composer, setComposer] = useState<ComposerState | null>(null);
+  const [expandedThread, setExpandedThread] = useState<string | null>(null);
+  const hunks = useMemo(() => toRdvHunks(file), [file]);
+  const tokens = useMemo(() => fileTokens(file, hunks), [file, hunks]);
+
+  const fileThreads = useMemo(() => threads.filter((t) => t.filePath === file.path), [threads, file.path]);
+
+  const widgets = useMemo(() => {
+    const map: Record<string, React.ReactNode> = {};
+    for (const t of fileThreads) {
+      const key = threadWidgetKey(file, t);
+      if (!key) continue;
+      map[key] = (
+        <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+          <ThreadChip t={t} expanded={expandedThread === t.id} onClick={() => setExpandedThread(expandedThread === t.id ? null : t.id)} />
+          <button
+            className="comment-trigger"
+            title="Add comment"
+            onClick={(e) => {
+              e.stopPropagation();
+              setComposer({
+                file: file.path,
+                anchor: {
+                  side: t.side,
+                  line: t.currentLine ?? t.originalLine,
+                  change: t.side === 'new' ? { type: 'normal', content: '', oldLineNumber: t.currentLine ?? t.originalLine, newLineNumber: t.currentLine ?? t.originalLine } : { type: 'delete', content: '', lineNumber: t.currentLine ?? t.originalLine },
+                },
+              });
+            }}
+          >＋</button>
+        </div>
+      );
+    }
+    return map;
+  }, [fileThreads, file, expandedThread]);
+
+  const handleLineClick = useCallback(
+    (arg: { change: RdvChange }) => {
+      const a = changeToAnchor(arg.change);
+      if (a) setComposer({ file: file.path, anchor: a });
+    },
+    [file.path],
+  );
+
+  if (file.binary || file.oversized) {
+    return (
+      <div className="diff-file-block">
+        <div className="diff-file-head">
+          <span className={`status ${statusClass(file)}`}>{file.status.toUpperCase().slice(0, 1)}</span>
+          <span className="mono">{file.path}</span>
+        </div>
+        <div className="placeholder">
+          {file.binary ? `Binary file (${file.size} bytes) — diff not shown` : file.oversized ? `File too large (${(file.size / 1024).toFixed(0)} KB) — diff not shown` : 'File unreadable'}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="diff-file-block" id={`file-${file.path}`}>
+      <div className="diff-file-head">
+        <span className={`status ${statusClass(file)}`}>{fileHeader(file).slice(0, 1)}</span>
+        <span className="mono">{file.path}</span>
+        <span className="faint">+{file.newLines}/−{file.oldLines}</span>
+        <span className="faint">{fileThreads.length} thread(s)</span>
+      </div>
+      <Diff
+        diffType={file.status === 'added' || file.status === 'untracked' ? 'add' : file.status === 'deleted' ? 'delete' : 'modify'}
+        viewType="unified"
+        hunks={hunks as never}
+        tokens={tokens as never}
+        renderToken={renderToken as never}
+        widgets={widgets}
+        codeEvents={{ onClick: handleLineClick as never }}
+      />
+      {composer && (
+        <Composer
+          file={composer.file}
+          anchor={composer.anchor}
+          onCancel={() => setComposer(null)}
+          onSaved={() => {
+            setComposer(null);
+            onThreadsChanged();
+          }}
+        />
+      )}
+      <div style={{ padding: '4px 10px' }}>
+        {fileThreads
+          .filter((t) => expandedThread === t.id)
+          .map((t) => (
+            <ThreadBox key={t.id} t={t} onChanged={onThreadsChanged} canAsk={canAsk} />
+          ))}
+      </div>
+    </div>
+  );
+}
+
+// ---- main review view ---------------------------------------------------------
+export function Review({
+  worktreeId,
+  worktree,
+  onBack,
+  contractEnabled,
+}: {
+  worktreeId: string;
+  worktree?: WorktreeState;
+  onBack: () => void;
+  contractEnabled: boolean;
+}) {
+  const [diff, setDiff] = useState<DiffSnapshot | null>(null);
+  const [threads, setThreads] = useState<ReviewThread[]>([]);
+  const [ops, setOps] = useState<OperationView[]>([]);
+  const [base, setBase] = useState(worktree?.base ?? '');
+  const [branchSuggestions, setBranchSuggestions] = useState<string[]>([]);
+  const [baseErr, setBaseErr] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [submitErr, setSubmitErr] = useState<string | null>(null);
+  const [submitBusy, setSubmitBusy] = useState(false);
+  const [detached, setDetached] = useState(false);
+
+  // attach worktree id for composer (avoids prop drilling)
+  useEffect(() => {
+    (window as unknown as { __wtId: string }).__wtId = worktreeId;
+    setBase(worktree?.base ?? '');
+  }, [worktreeId, worktree?.base]);
+
+  // branch suggestions for the base picker
+  useEffect(() => {
+    api.bases(worktreeId)
+      .then((r) => setBranchSuggestions(r.branches))
+      .catch(() => undefined);
+  }, [worktreeId]);
+
+  const reload = useCallback(() => {
+    void Promise.all([
+      api.diff(worktreeId).then(setDiff).catch(() => setDiff(null)),
+      api.threads(worktreeId).then(setThreads).catch(() => undefined),
+      api.ops(worktreeId).then(setOps).catch(() => undefined),
+    ]);
+  }, [worktreeId]);
+
+  useEffect(() => {
+    reload();
+  }, [reload]);
+
+  // live updates
+  useEffect(() => {
+    const es = new EventSource('/api/events');
+    es.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data) as { type: string; worktreeId?: string };
+        if (msg.worktreeId && msg.worktreeId !== worktreeId) return;
+        if (msg.type === 'diff') {
+          void api.diff(worktreeId).then(setDiff).catch(() => undefined);
+          void api.threads(worktreeId).then(setThreads).catch(() => undefined);
+        }
+        if (msg.type === 'op') void api.ops(worktreeId).then(setOps).catch(() => undefined);
+      } catch {
+        /* ignore */
+      }
+    };
+    return () => es.close();
+  }, [worktreeId]);
+
+  useEffect(() => {
+    setDetached(
+      threads.some(
+        (t) => t.needsReview && !(diff?.files.some((f) => f.path === t.filePath) ?? false),
+      ),
+    );
+  }, [threads, diff]);
+
+  const applyBase = async () => {
+    setBaseErr(null);
+    try {
+      await api.setBase(worktreeId, base.trim());
+      reload();
+    } catch (e) {
+      setBaseErr(e instanceof ApiError ? e.message : String(e));
+    }
+  };
+
+  const submit = async () => {
+    setSubmitBusy(true);
+    setSubmitErr(null);
+    try {
+      await api.submit(worktreeId);
+      reload();
+    } catch (e) {
+      setSubmitErr(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setSubmitBusy(false);
+    }
+  };
+
+  const draftCount = threads.filter((t) => t.state === 'draft' && !t.resolved).length;
+  const needsReviewCount = threads.filter((t) => t.needsReview).length;
+  const submittedUnresolved = threads.filter((t) => t.state === 'submitted' && !t.resolved).length;
+  const canSubmit = contractEnabled && !!worktree?.sessionId && worktree.linkVerified && draftCount > 0 && needsReviewCount === 0;
+  const canAsk = contractEnabled && !!worktree?.sessionId && worktree.linkVerified;
+
+  const fileThreadsOf = (f: DiffFile) => threads.filter((t) => t.filePath === f.path);
+
+  return (
+    <div className="review-layout">
+      <div className="review-sidebar">
+        <div className="kv" style={{ flexDirection: 'column', alignItems: 'flex-start', gap: 8 }}>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            <b>Branch</b>
+            {worktree?.detached ? (
+              <span className="mono detached">detached @ {worktree.head}</span>
+            ) : (
+              <span className="mono branch">⎇ {worktree?.branch ?? '—'}</span>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            <b>Base branch</b>
+            <input
+              list={`bases-${worktreeId}`}
+              value={base}
+              onChange={(e) => setBase(e.target.value)}
+              placeholder="main"
+              style={{ width: 110 }}
+            />
+            <datalist id={`bases-${worktreeId}`}>
+              {branchSuggestions.map((b) => (
+                <option key={b} value={b} />
+              ))}
+            </datalist>
+            <button onClick={() => void applyBase()}>Apply</button>
+          </div>
+          {baseErr && <div className="error-text">{baseErr}</div>}
+          <div className="faint">
+            merge-base: <span className="mono">{diff?.mergeBase ? diff.mergeBase.slice(0, 8) : '—'}</span>
+            <br />head: <span className="mono">{diff?.head ? diff.head.slice(0, 8) : worktree?.head ?? '—'}</span>
+            <br />diff hash: <span className="mono">{diff?.diffHash.slice(0, 12) ?? '—'}</span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+            {worktree?.sessionId ? (
+              <>
+                <span className="badge ok">linked</span>
+                <span className="mono" style={{ fontSize: 11 }}>{worktree.sessionId}</span>
+                {worktree.linkVerified ? (
+                  worktree.linkMode === 'user' ? (
+                    <span className="badge warn" title="You confirmed this mapping; Hermes could not prove the workspace">user-confirmed</span>
+                  ) : (
+                    <span className="badge ok">API-verified</span>
+                  )
+                ) : (
+                  <span className="badge warn">not verified</span>
+                )}
+                <button onClick={() => setPickerOpen(true)}>Change…</button>
+              </>
+            ) : (
+              <button className="primary" onClick={() => setPickerOpen(true)}>Link Hermes session…</button>
+            )}
+          </div>
+          {worktree?.linkBlockedReason && <div className="faint" style={{ fontSize: 11 }}>blocked: {worktree.linkBlockedReason}</div>}
+          {!contractEnabled && <div className="badge bad">Hermes flows blocked (contract gate)</div>}
+        </div>
+
+        <hr style={{ border: 'none', borderTop: '1px solid var(--border-soft)', margin: '12px 0' }} />
+
+        <div className="faint" style={{ fontSize: 11, marginBottom: 6 }}>FILES ({diff?.files.length ?? 0})</div>
+        {diff?.files.map((f) => (
+          <div
+            key={f.path}
+            className="file-list-item"
+            onClick={() => document.getElementById(`file-${f.path}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+          >
+            <span>
+              <span className={`status ${statusClass(f)}`}>{fileHeader(f).slice(0, 1)}</span>{' '}
+              <span>{f.path}</span>
+            </span>
+            {fileThreadsOf(f).length > 0 && <span className="count">{fileThreadsOf(f).length}💬</span>}
+          </div>
+        ))}
+        {diff === null && <div className="faint" style={{ fontSize: 12 }}>No diff. Select a base ref.</div>}
+
+        <hr style={{ border: 'none', borderTop: '1px solid var(--border-soft)', margin: '12px 0' }} />
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div className="kv">
+            <span>drafts <b>{draftCount}</b></span>
+            <span>need review <b>{needsReviewCount}</b></span>
+            <span>submitted <b>{submittedUnresolved}</b></span>
+          </div>
+          <AskButton kind="worktree" target={worktreeId} label="Ask Hermes about this worktree" onDone={reload} disabled={!canAsk} />
+          <button
+            className="primary"
+            disabled={!canSubmit || submitBusy}
+            onClick={() => void submit()}
+            title={!canSubmit ? 'Requires: contract ok, verified link, eligible drafts, no needs-review threads' : ''}
+          >
+            {submitBusy ? 'Submitting…' : `Submit review (${draftCount})`}
+          </button>
+          {submitErr && <div className="error-text">{submitErr}</div>}
+          {!canSubmit && worktree?.sessionId && (
+            <div className="faint" style={{ fontSize: 11 }}>
+              {needsReviewCount > 0 ? `${needsReviewCount} thread(s) need review — submission blocked` : draftCount === 0 ? 'No eligible drafts' : worktree.linkVerified ? '' : 'Link not verified'}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="review-main">
+        <div className="toolbar" style={{ padding: '2px 0 10px' }}>
+          <span className="mono branch">⎇ {worktree?.branch ?? (worktree?.detached ? `detached @ ${worktree.head}` : '—')}</span>
+          <span className="faint">→</span>
+          <span className="mono" style={{ color: 'var(--accent)' }}>base {base || '—'}</span>
+          {diff?.mergeBase && (
+            <span className="faint">
+              · merge-base <span className="mono">{diff.mergeBase.slice(0, 8)}</span>
+            </span>
+          )}
+          <span className="faint">
+            · head <span className="mono">{diff?.head ? diff.head.slice(0, 8) : worktree?.head ?? '—'}</span>
+          </span>
+          {!base && <span className="badge warn">no base selected — pick one to compute the diff</span>}
+        </div>
+        {detached && (
+          <div className="notice warn">
+            Some threads reference files no longer in the diff. They are marked needs review and block submission.
+          </div>
+        )}
+        {diff === null ? (
+          <div className="empty">Select a base ref to compute the diff.</div>
+        ) : diff.files.length === 0 ? (
+          <div className="empty">Working tree matches the merge base — no changes.</div>
+        ) : (
+          diff.files.map((f) => (
+            <DiffBlock key={f.path} file={f} threads={threads} onThreadsChanged={reload} canAsk={canAsk} />
+          ))
+        )}
+
+        <div style={{ margin: '16px 4px' }}>
+          <h3 style={{ fontSize: 13, margin: '0 0 6px' }}>Hermes operations</h3>
+          {ops.length === 0 && <div className="faint" style={{ fontSize: 12 }}>No clarification or review batches yet.</div>}
+          {ops.map((op) => (
+            <div key={op.id} className={`op-item ${op.state === 'streaming' ? 'streaming' : ''}`}>
+              <div className="head">
+                <span className="badge dim">{op.kind}</span>
+                <span className={`badge ${op.state === 'complete' ? 'ok' : op.state === 'uncertain' ? 'warn' : op.state === 'not_sent' ? 'bad' : 'info'}`}>
+                  {op.state}
+                </span>
+                <span className="mono" style={{ fontSize: 11 }}>{op.id}</span>
+                {op.delivered === 'confirmed' && <span className="badge ok">delivered</span>}
+                {op.delivered === 'unconfirmed' && <span className="badge warn">delivery not confirmed</span>}
+                {op.statusCode !== null && <span className="badge bad">HTTP {op.statusCode}</span>}
+              </div>
+              {op.error && <div className="error-text">{op.error}</div>}
+              {op.state === 'streaming' && <div className="faint"><span className="spin" /> streaming…</div>}
+              {op.replyText && <div className="reply">{op.replyText}</div>}
+              {(op.state === 'uncertain' || op.state === 'not_sent' || op.state === 'error') && (
+                <div style={{ marginTop: 6, display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <button onClick={() => void api.retry(op.id).then(reload)}>
+                    {op.state === 'uncertain' ? 'Retry (I confirm it was not delivered)' : 'Retry'}
+                  </button>
+                  {op.state === 'uncertain' && (
+                    <span className="faint" style={{ fontSize: 11 }}>
+                      Reconciliation searched the session messages for the marker. Retrying sends the same marker — never resends automatically.
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      {pickerOpen && (
+        <SessionPicker
+          worktreeId={worktreeId}
+          currentSession={worktree?.sessionId ?? null}
+          onPicked={reload}
+          onClose={() => setPickerOpen(false)}
+        />
+      )}
+    </div>
+  );
+}
