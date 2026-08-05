@@ -265,9 +265,7 @@ export class HermesClient {
     } catch (e) {
       // Connection loss mid-stream: the request WAS accepted; delivery is
       // uncertain. Re-throw as network error so the caller can reconcile.
-      const err = new HermesNetworkError(e);
-      (err as HermesNetworkError & { delivered?: boolean }).delivered = terminalSeen;
-      throw err;
+      throw new HermesNetworkError(e);
     }
     return { finalText, delivered: terminalSeen || finalText.length > 0 };
   }

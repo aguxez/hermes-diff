@@ -292,8 +292,6 @@ describe('diff computation on a real repository', () => {
     const coordinator = new WorktreeCoordinator('wt-test', wt, {
       store,
       logger,
-      watcherEnabled: () => false,
-      refreshIntervalMs: 0,
       onEvent: { state: () => undefined, diff: () => undefined },
     });
 

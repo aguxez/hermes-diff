@@ -70,17 +70,10 @@ async function main() {
     apiUrl,
     dev: args.dev,
     distDir: DIST_DIR,
-    buildClient: () => buildClient(!args.dev),
+    buildClient: () => buildClient(),
   });
 
-  // Rebuild the client on every start (cheap, keeps the bundle fresh).
-  try {
-    await buildClient(true);
-  } catch (e) {
-    console.error(`Client build failed: ${String(e)}`);
-    process.exit(1);
-  }
-
+  // server.start() rebuilds the client before serving.
   await server.start(args.repo, args.port, host);
 
   const shutdown = async () => {

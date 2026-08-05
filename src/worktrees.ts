@@ -21,18 +21,6 @@ export interface WorktreeIdentity {
   gitDir: string;
 }
 
-export interface WorktreeStatus {
-  head: string | null;
-  branch: string | null;
-  detached: boolean;
-  ahead: number;
-  behind: number;
-  staged: number;
-  unstaged: number;
-  untracked: number;
-  binary: number;
-}
-
 // Parse `git worktree list --porcelain -z` output.
 export function parseWorktreeList(output: string): WorktreeEntry[] {
   const entries: WorktreeEntry[] = [];
@@ -108,34 +96,6 @@ export async function resolveIdentity(
     const [gitDir, commonDir] = r.stdout.trim().split('\n');
     if (!gitDir || !commonDir) return null;
     return makeIdentity(commonDir, gitDir);
-  } catch {
-    return null;
-  }
-}
-
-export async function isDetached(worktreePath: string, logger: Logger): Promise<boolean> {
-  try {
-    const r = await git(
-      ['symbolic-ref', '-q', '--short', 'HEAD'],
-      { cwd: worktreePath, allowFail: true },
-      logger,
-    );
-    return r.code !== 0 || r.stdout.trim() === '';
-  } catch {
-    return true;
-  }
-}
-
-export async function currentBranch(worktreePath: string, logger: Logger): Promise<string | null> {
-  try {
-    const r = await git(
-      ['rev-parse', '--abbrev-ref', 'HEAD'],
-      { cwd: worktreePath, allowFail: true },
-      logger,
-    );
-    const b = r.stdout.trim();
-    if (r.code !== 0 || b === '' || b === 'HEAD') return null;
-    return b;
   } catch {
     return null;
   }
@@ -289,16 +249,6 @@ export async function resolveBase(
       return { ...empty, baseOid };
     }
     throw e;
-  }
-}
-
-// HEAD short sha for display.
-export async function shortHead(worktreePath: string, logger: Logger): Promise<string | null> {
-  try {
-    const r = await git(['rev-parse', '--short', 'HEAD'], { cwd: worktreePath }, logger);
-    return r.stdout.trim() || null;
-  } catch {
-    return null;
   }
 }
 

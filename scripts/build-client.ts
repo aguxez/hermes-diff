@@ -6,7 +6,7 @@ import { join } from 'node:path';
 
 export const DIST_DIR = join(import.meta.dir, '..', 'dist');
 
-export async function buildClient(_force = false): Promise<void> {
+export async function buildClient(): Promise<void> {
   // Always rebuild: cli.ts and the build script both want a fresh bundle, and
   // stale hashed chunks must not accumulate.
   rmSync(DIST_DIR, { recursive: true, force: true });

@@ -15,7 +15,6 @@ import {
   resolveIdentity,
   scanStatus,
   resolveBase,
-  currentBranch,
   worktreeExists,
   type WorktreeEntry,
 } from './worktrees';
@@ -295,8 +294,6 @@ export class ReviewServer {
           coordinator: new WorktreeCoordinator(identity.id, entry.path, {
             store: this.store,
             logger: this.logger,
-            watcherEnabled: () => true,
-            refreshIntervalMs: RESCAN_INTERVAL_MS,
             onEvent: {
               state: () => this.publishState(),
               diff: () => this.publishDiffHint(identity.id),
@@ -404,7 +401,6 @@ export class ReviewServer {
     const diff = rt.coordinator.diff;
     const threads = this.store.listThreads(id);
     const ops = this.store.listOperations(id);
-    const inFlight = ops.some((o) => ['sending', 'streaming', 'reconciling'].includes(o.state));
     const contractBlocked = !this.flowsAllowed();
     const unverified = row.link_verified === 0 && row.linked_session_id !== null;
     const sessionBusy = row.linked_session_id ? this.sessionBusy.has(row.linked_session_id) : false;
@@ -483,7 +479,6 @@ export class ReviewServer {
       linkBlockedReason,
       relinkLocked,
       bridgeState: rt.coordinator.state,
-      hermesState: rt.coordinator.hermesState,
       threadCounts: {
         draft: draft.length,
         submitted: submittedUnresolved.length,
@@ -656,15 +651,15 @@ export class ReviewServer {
   }
 
   private sse(): Response {
+    let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
     const stream = new ReadableStream<Uint8Array>({
-      start: (controller) => {
-        this.sseClients.add(controller);
-        controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'state', state: this.buildState() })}\n\n`));
+      start: (c) => {
+        controller = c;
+        this.sseClients.add(c);
+        c.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'state', state: this.buildState() })}\n\n`));
       },
       cancel: () => {
-        for (const c of this.sseClients) {
-          if ((c as unknown as { _closed?: boolean })._closed) this.sseClients.delete(c);
-        }
+        if (controller) this.sseClients.delete(controller);
       },
     });
     return new Response(stream, {

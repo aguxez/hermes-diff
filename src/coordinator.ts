@@ -20,8 +20,6 @@ export interface CoordinatorOptions {
   store: Store;
   logger: Logger;
   onEvent: WorktreeEvents;
-  watcherEnabled: (wtId: string) => boolean;
-  refreshIntervalMs: number;
 }
 
 const MAX_RECOMPUTE_PASSES = 2;
@@ -32,7 +30,6 @@ export class WorktreeCoordinator {
   state: BridgeState = 'idle';
   lastRefresh: number | null = null;
   errors: string[] = [];
-  hermesState: string | null = null; // only ever set from official Hermes data
   diff: DiffSnapshot | null = null;
   status: StatusScan | null = null;
   recomputeRequested = false;
@@ -108,9 +105,8 @@ export class WorktreeCoordinator {
   }
 
   requestRefresh() {
-    // Watch linked or currently open worktrees (server decides via
-    // watcherEnabled). One active diff calculation per worktree; queued stale
-    // calculations are replaced by the latest request.
+    // One active diff calculation per worktree; queued stale calculations
+    // are replaced by the latest request.
     this.recomputeRequested = true;
     this.scheduleDebounced();
   }

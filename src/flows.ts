@@ -123,7 +123,6 @@ export async function askClarification(
     await sendTurn(deps, op, wt.linked_session_id, payload);
   } catch (e) {
     deps.setSessionBusy(wt.linked_session_id, false);
-    if (e instanceof FlowError) throw e;
     throw e;
   }
   return store.getOperation(op.id)!;
@@ -200,7 +199,6 @@ export async function submitReview(deps: FlowDeps, worktreeId: string): Promise<
   } catch (e) {
     deps.setSessionBusy(capturedSession, false);
     deps.setRelinkLocked(worktreeId, false);
-    if (e instanceof FlowError) throw e;
     throw e;
   }
   return store.getOperation(op.id)!;

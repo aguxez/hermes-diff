@@ -44,9 +44,7 @@ export interface GitResult {
 
 export interface GitOptions {
   cwd?: string;
-  timeoutMs?: number;
   allowFail?: boolean;
-  binary?: boolean;
 }
 
 const DEFAULT_TIMEOUT = 30_000;
@@ -82,12 +80,11 @@ export async function git(
     env,
   });
 
-  const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT;
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
     proc.kill();
-  }, timeoutMs);
+  }, DEFAULT_TIMEOUT);
   timer.unref?.();
 
   const [stdoutBuf, stderrBuf] = await Promise.all([
@@ -97,13 +94,11 @@ export async function git(
   const code = await proc.exited;
   clearTimeout(timer);
 
-  const stdout = opts.binary
-    ? (stdoutBuf as unknown as string)
-    : new TextDecoder().decode(stdoutBuf);
+  const stdout = new TextDecoder().decode(stdoutBuf);
   const stderr = new TextDecoder().decode(stderrBuf);
 
   if (timedOut) {
-    throw new GitError(`git ${verb} timed out after ${timeoutMs}ms`, 124, stderr);
+    throw new GitError(`git ${verb} timed out after ${DEFAULT_TIMEOUT}ms`, 124, stderr);
   }
   if (code !== 0 && !opts.allowFail) {
     const msg = `git ${args.slice(0, 4).join(' ')}... failed (${code})`;

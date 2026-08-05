@@ -110,7 +110,7 @@ export function ensureDataDir(dir: string): void {
   }
 }
 
-function readKeychain(label: string, account: string): string | null {
+function readKeychain(label: string, account: string): Promise<string | null> {
   return new Promise<string | null>((resolve) => {
     const p = spawn('security', ['find-generic-password', '-s', label, '-a', account, '-w'], {
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -121,7 +121,7 @@ function readKeychain(label: string, account: string): string | null {
     p.on('close', (code) => {
       resolve(code === 0 ? out.trim() || null : null);
     });
-  }) as unknown as string | null;
+  });
 }
 
 export interface KeyInfo {

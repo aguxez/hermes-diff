@@ -60,7 +60,6 @@ export interface WorktreeState {
   linkBlockedReason: string | null;
   relinkLocked: boolean;
   bridgeState: BridgeState;
-  hermesState: string | null;
   threadCounts: { draft: number; submitted: number; resolved: number; needsReview: number };
   readyForDraftPR: boolean;
   readyReason: string | null;

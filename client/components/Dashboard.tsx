@@ -73,7 +73,6 @@ function WorktreeCard({ wt, onOpen }: { wt: WorktreeState; onOpen: (id: string) 
           {busy && <span className="spin" style={{ marginRight: 4 }} />}
           {wt.bridgeState}
         </span>
-        {wt.hermesState && <span className="badge info">hermes: {wt.hermesState}</span>}
         <span className="faint">refresh {timeAgo(wt.lastRefresh)}</span>
       </div>
       <div className="row threads">
