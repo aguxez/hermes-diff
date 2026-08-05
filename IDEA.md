@@ -1,0 +1,1 @@
+A Git Diff viewer on a website GitHub style for PR Reviews between humans and Hermes Agents. Analyzes local worktrees for changes made by changes and is capable of allowing humans to review and submit requests to agents handling the work so they can steer or do work
