@@ -159,6 +159,7 @@ export interface ReviewThread {
   side: 'old' | 'new';
   originalLine: number;
   currentLine: number | null;
+  endLine: number | null;
   hunkHeader: string | null;
   hunkHash: string | null;
   contextBefore: string[];

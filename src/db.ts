@@ -72,6 +72,7 @@ export function openDb(dbPath: string): Database {
       side TEXT NOT NULL,
       original_line INTEGER NOT NULL,
       current_line INTEGER,
+      end_line INTEGER,
       hunk_header TEXT,
       hunk_hash TEXT,
       context_before TEXT,
@@ -123,6 +124,12 @@ export function openDb(dbPath: string): Database {
   // databases get it here (duplicate-column error is expected and ignored).
   try {
     db.run("ALTER TABLE worktree ADD COLUMN link_mode TEXT NOT NULL DEFAULT 'api'");
+  } catch {
+    // column already exists
+  }
+  // v0.3: multi-line comment ranges. Existing databases get the column here.
+  try {
+    db.run('ALTER TABLE thread ADD COLUMN end_line INTEGER');
   } catch {
     // column already exists
   }
@@ -293,9 +300,9 @@ export class Store {
     this.db
       .query(
         `INSERT INTO thread (id, worktree_id, file_path, anchor_file_path, side, original_line, current_line,
-           hunk_header, hunk_hash, context_before, context_after, selected_lines, diff_hash, file_hash,
+           end_line, hunk_header, hunk_hash, context_before, context_after, selected_lines, diff_hash, file_hash,
            state, needs_review, resolved, anchor_note, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         t.id,
@@ -305,6 +312,7 @@ export class Store {
         t.side,
         t.originalLine,
         t.currentLine,
+        t.endLine,
         t.hunkHeader,
         t.hunkHash,
         JSON.stringify(t.contextBefore),
@@ -349,6 +357,7 @@ export class Store {
       side: row.side as 'old' | 'new',
       originalLine: row.original_line as number,
       currentLine: row.current_line as number | null,
+      endLine: (row.end_line as number | null) ?? null,
       hunkHeader: row.hunk_header as string | null,
       hunkHash: row.hunk_hash as string | null,
       contextBefore: JSON.parse((row.context_before as string) ?? '[]'),
@@ -372,6 +381,7 @@ export class Store {
     patch: Partial<{
       filePath: string;
       currentLine: number | null;
+      endLine: number | null;
       hunkHeader: string | null;
       hunkHash: string | null;
       contextBefore: string[];
@@ -393,7 +403,7 @@ export class Store {
       .query(
         `UPDATE thread SET file_path = ?, current_line = ?, hunk_header = ?, hunk_hash = ?,
            context_before = ?, context_after = ?, selected_lines = ?, diff_hash = ?, file_hash = ?,
-           state = ?, needs_review = ?, resolved = ?, anchor_note = ?, op_id = ?, updated_at = ?
+           state = ?, needs_review = ?, resolved = ?, anchor_note = ?, op_id = ?, end_line = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
@@ -411,6 +421,7 @@ export class Store {
         next.resolved ? 1 : 0,
         next.anchorNote,
         next.opId,
+        next.endLine,
         now(),
         id,
       );

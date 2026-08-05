@@ -117,18 +117,30 @@ export function fileTokens(file: DiffFile, hunks: RdvHunk[]): RdvTokens | null {
 
 // Widget key for a thread on the CURRENT diff. Mirrors react-diff-view's
 // getChangeKey: 'I'+lineNumber (insert), 'D'+lineNumber (delete),
-// 'N'+oldLineNumber (normal).
+// 'N'+oldLineNumber (normal). A range thread anchors under its END line
+// (GitHub renders the comment box below the last selected line).
 export function threadWidgetKey(file: DiffFile, t: ReviewThread): string | null {
-  const line = t.currentLine ?? t.originalLine;
+  const end = t.endLine ?? t.currentLine ?? t.originalLine;
   for (const h of file.hunks) {
     for (const l of h.lines) {
       if (t.side === 'new') {
-        if (l.type === 'add' && l.newLine === line) return `I${l.newLine}`;
-        if (l.type === 'ctx' && l.newLine === line) return `N${l.oldLine}`;
+        if (l.type === 'add' && l.newLine === end) return `I${l.newLine}`;
+        if (l.type === 'ctx' && l.newLine === end) return `N${l.oldLine}`;
       } else {
-        if (l.type === 'del' && l.oldLine === line) return `D${l.oldLine}`;
-        if (l.type === 'ctx' && l.oldLine === line) return `N${l.oldLine}`;
+        if (l.type === 'del' && l.oldLine === end) return `D${l.oldLine}`;
+        if (l.type === 'ctx' && l.oldLine === end) return `N${l.oldLine}`;
       }
+    }
+  }
+  return null;
+}
+
+// Widget key for a comment anchor on one side at one line number (the end of
+// the selection, or the single line). Uses the RdvChange objects in hunks.
+export function changeKeyAt(hunks: RdvHunk[], side: 'old' | 'new', line: number): string | null {
+  for (const h of hunks) {
+    for (const c of h.changes) {
+      if (changeLineForSide(c, side) === line) return changeKey(c);
     }
   }
   return null;
@@ -137,20 +149,113 @@ export function threadWidgetKey(file: DiffFile, t: ReviewThread): string | null 
 export interface Anchor {
   side: 'old' | 'new';
   line: number;
+  endLine: number | null;
   change: RdvChange;
 }
 
 // From a react-diff-view change to a comment anchor. Context lines have both
 // sides; the caller can offer a side toggle.
 export function changeToAnchor(change: RdvChange): Anchor | null {
-  if (change.type === 'insert') return { side: 'new', line: change.lineNumber ?? 0, change };
-  if (change.type === 'delete') return { side: 'old', line: change.lineNumber ?? 0, change };
-  if (change.type === 'normal') return { side: 'new', line: change.newLineNumber ?? 0, change };
+  if (change.type === 'insert') return { side: 'new', line: change.lineNumber ?? 0, endLine: null, change };
+  if (change.type === 'delete') return { side: 'old', line: change.lineNumber ?? 0, endLine: null, change };
+  if (change.type === 'normal') return { side: 'new', line: change.newLineNumber ?? 0, endLine: null, change };
   return null;
 }
 
+// Mirrors react-diff-view's getChangeKey: 'I'+lineNumber (insert),
+// 'D'+lineNumber (delete), 'N'+oldLineNumber (normal).
+export function changeKey(c: RdvChange): string {
+  if (c.type === 'insert') return `I${c.lineNumber}`;
+  if (c.type === 'delete') return `D${c.lineNumber}`;
+  return `N${c.oldLineNumber}`;
+}
+
+// A change can carry a comment on a side: inserts are new-side only, deletes
+// are old-side only, context lines exist on both sides.
+export function changeSupportsSide(c: RdvChange, side: 'old' | 'new'): boolean {
+  if (c.type === 'insert') return side === 'new';
+  if (c.type === 'delete') return side === 'old';
+  return true;
+}
+
+// The change's line number on one side, or null when the change has no line
+// on that side (e.g. an insert on the old side).
+export function changeLineForSide(c: RdvChange, side: 'old' | 'new'): number | null {
+  if (c.type === 'insert') return side === 'new' ? (c.lineNumber ?? null) : null;
+  if (c.type === 'delete') return side === 'old' ? (c.lineNumber ?? null) : null;
+  return side === 'new' ? (c.newLineNumber ?? null) : (c.oldLineNumber ?? null);
+}
+
+export interface RangeSelection {
+  anchor: Anchor;
+  keys: Set<string>;
+}
+
+// Build a comment range between two changes. Both endpoints must be inside
+// ONE hunk; the range stays on the side of the start change (context lines
+// join either side). The far endpoint is clamped to the nearest change that
+// supports the start side, so a range never spans added AND deleted lines.
+// Returns null when the endpoints are not in the same hunk or the start has
+// no side (impossible for real changes).
+export function rangeSelection(hunks: RdvHunk[], start: RdvChange, end: RdvChange): RangeSelection | null {
+  const a = changeToAnchor(start);
+  if (!a) return null;
+  const hunk = hunks.find((h) => h.changes.includes(start) && h.changes.includes(end));
+  if (!hunk) return null;
+  const iStart = hunk.changes.indexOf(start);
+  const iEnd = hunk.changes.indexOf(end);
+  let far = iEnd;
+  while (far !== iStart && !changeSupportsSide(hunk.changes[far], a.side)) {
+    far += far < iStart ? 1 : -1;
+  }
+  const lo = Math.min(iStart, far);
+  const hi = Math.max(iStart, far);
+  const keys = new Set<string>();
+  let endLine = a.line;
+  for (let j = lo; j <= hi; j++) {
+    const c = hunk.changes[j];
+    if (!changeSupportsSide(c, a.side)) continue;
+    keys.add(changeKey(c));
+    const n = changeLineForSide(c, a.side);
+    if (n !== null) endLine = Math.max(endLine, n);
+  }
+  const from = Math.min(a.line, endLine);
+  const to = Math.max(a.line, endLine);
+  return {
+    anchor: {
+      side: a.side,
+      line: from,
+      endLine: to === from ? null : to,
+      change: start,
+    },
+    keys,
+  };
+}
+
+// Change keys covered by a stored thread range (for highlighting committed
+// multi-line comments). The range is on one side; context lines join either.
+export function sideRangeKeys(
+  hunks: RdvHunk[],
+  side: 'old' | 'new',
+  from: number,
+  to: number,
+): Set<string> {
+  const keys = new Set<string>();
+  const lo = Math.min(from, to);
+  const hi = Math.max(from, to);
+  for (const h of hunks) {
+    for (const c of h.changes) {
+      if (!changeSupportsSide(c, side)) continue;
+      const n = changeLineForSide(c, side);
+      if (n !== null && n >= lo && n <= hi) keys.add(changeKey(c));
+    }
+  }
+  return keys;
+}
+
 export function anchorLabel(a: Anchor): string {
-  return a.side === 'new' ? `new line ${a.line}` : `old line ${a.line}`;
+  const base = a.side === 'new' ? 'new line' : 'old line';
+  return a.endLine !== null && a.endLine !== a.line ? `${base}s ${a.line}–${a.endLine}` : `${base} ${a.line}`;
 }
 
 export function fileHeader(file: DiffFile): string {

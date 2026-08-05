@@ -361,6 +361,30 @@ export async function computeDiff(
   };
 }
 
+// Resolve a comment selection (single line or range) inside one hunk's lines.
+// The range must be on ONE side and inside ONE hunk. Returns the normalized
+// start/end indices, the selected line contents, and the normalized end line
+// number, or null when the selection is invalid. `endLine === null` means a
+// single-line comment anchored at `line`.
+export function resolveThreadSelection(
+  lines: DiffLine[],
+  side: 'old' | 'new',
+  line: number,
+  endLine: number | null,
+): { idxStart: number; idxEnd: number; selected: string[]; end: number } | null {
+  const lineAt = (l: DiffLine): number | null => (side === 'old' ? l.oldLine : l.newLine);
+  const idxStart = lines.findIndex((l) => lineAt(l) === line);
+  if (idxStart < 0) return null;
+  if (endLine === null) return { idxStart, idxEnd: idxStart, selected: [lines[idxStart].content], end: line };
+  const idxEnd = lines.findIndex((l) => lineAt(l) === endLine);
+  if (idxEnd < 0) return null;
+  const lo = Math.min(idxStart, idxEnd);
+  const hi = Math.max(idxStart, idxEnd);
+  const selected = lines.slice(lo, hi + 1).map((l) => l.content);
+  const end = lineAt(lines[hi])!;
+  return { idxStart: lo, idxEnd: hi, selected, end };
+}
+
 // Deterministic quick status hash used to detect "files changed during
 // calculation" without re-running the full diff.
 export async function statusFingerprint(worktreePath: string, logger: Logger): Promise<string> {

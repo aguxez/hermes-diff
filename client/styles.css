@@ -223,4 +223,11 @@ textarea { resize: vertical; min-height: 64px; }
 
 /* Diff rows keep hover affordance for the line-click comment composer. */
 .diff-line:hover .diff-code { background-color: rgba(88, 166, 255, 0.08); }
+/* Multi-line selection (active drag / shift-click range) highlights the whole
+   range like GitHub. Higher specificity than the library's per-type classes. */
+.diff .diff-line.range-selected .diff-code { background-color: rgba(88, 166, 255, 0.16); }
+.diff .diff-line.range-selected .diff-gutter { background-color: rgba(88, 166, 255, 0.24); }
+/* Committed multi-line thread ranges keep a subtle marker after save. */
+.diff .diff-line.thread-range .diff-code { background-color: rgba(210, 153, 34, 0.10); }
+.diff .diff-line.thread-range .diff-gutter { background-color: rgba(210, 153, 34, 0.16); }
 

@@ -53,7 +53,7 @@ export const api = {
     request<{ ok: boolean; verified: boolean; mode?: 'api' | 'user' }>('POST', `/api/worktrees/${encodeURIComponent(wtId)}/link`, { session_id: sessionId, confirm }),
   unlink: (wtId: string) => request<{ ok: boolean }>('POST', `/api/worktrees/${encodeURIComponent(wtId)}/unlink`),
   confirmPath: (wtId: string, path: string) => request<{ ok: boolean }>('POST', `/api/worktrees/${encodeURIComponent(wtId)}/confirm-path`, { path }),
-  addThread: (wtId: string, body: { file: string; side: 'old' | 'new'; line: number; text: string }) =>
+  addThread: (wtId: string, body: { file: string; side: 'old' | 'new'; line: number; endLine?: number; text: string }) =>
     request<ReviewThread>('POST', `/api/worktrees/${encodeURIComponent(wtId)}/threads`, body),
   reply: (threadId: string, text: string) => request<ReviewThread>('POST', `/api/threads/${encodeURIComponent(threadId)}/replies`, { text }),
   resolve: (threadId: string) => request<ReviewThread>('POST', `/api/threads/${encodeURIComponent(threadId)}/resolve`),

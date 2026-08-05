@@ -7,18 +7,28 @@ import {
   toRdvHunks,
   fileTokens,
   threadWidgetKey,
+  changeKeyAt,
   changeToAnchor,
   anchorLabel,
   fileHeader,
+  changeKey,
+  rangeSelection,
+  sideRangeKeys,
   type RdvHunk,
   type RdvChange,
   type Anchor,
+  type RangeSelection,
 } from '../diff-utils';
 import { SessionPicker } from './SessionPicker';
 
 interface ComposerState {
   file: string;
   anchor: Anchor;
+}
+
+function threadLineLabel(t: ReviewThread): string {
+  const start = t.currentLine ?? t.originalLine;
+  return t.endLine != null ? `lines ${start}–${t.endLine}` : `line ${start}`;
 }
 
 function statusClass(f: DiffFile): string {
@@ -61,7 +71,7 @@ function ThreadBox({
   return (
     <div className="thread-box">
       <div className="meta">
-        <span className="mono">{t.side} line {t.currentLine ?? t.originalLine}</span>
+        <span className="mono">{t.side} {threadLineLabel(t)}</span>
         {t.hunkHeader && <span className="mono"> {t.hunkHeader}</span>}
         {t.needsReview && <span className="badge warn" style={{ marginLeft: 6 }}>needs review</span>}
         {t.resolved && <span className="badge ok" style={{ marginLeft: 6 }}>resolved</span>}
@@ -100,7 +110,7 @@ function ThreadBox({
           <AskButton
             kind="thread"
             target={t.id}
-            label={`Ask Hermes about line ${t.currentLine ?? t.originalLine}`}
+            label={`Ask Hermes about ${threadLineLabel(t)}`}
             onDone={onChanged}
           />
         )}
@@ -215,7 +225,7 @@ function Composer({
   const [side, setSide] = useState<'old' | 'new'>(anchor.side);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const isContext = anchor.change.type === 'normal';
+  const isContext = anchor.change.type === 'normal' && anchor.endLine == null;
 
   const save = async () => {
     if (!text.trim()) return;
@@ -224,7 +234,7 @@ function Composer({
     try {
       await api.addThread(
         (window as unknown as { __wtId: string }).__wtId,
-        { file, side, line: anchor.line, text: text.trim() },
+        { file, side, line: anchor.line, endLine: anchor.endLine ?? undefined, text: text.trim() },
       );
       onSaved();
     } catch (e) {
@@ -298,47 +308,204 @@ function DiffBlock({
 }) {
   const [composer, setComposer] = useState<ComposerState | null>(null);
   const [expandedThread, setExpandedThread] = useState<string | null>(null);
+  const [activeRange, setActiveRange] = useState<RangeSelection | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const dragStartRef = useRef<RdvChange | null>(null);
+  const pendingRangeRef = useRef<RangeSelection | null>(null);
+  const lastAnchorRef = useRef<Anchor | null>(null);
   const hunks = useMemo(() => toRdvHunks(file), [file]);
   const tokens = useMemo(() => fileTokens(file, hunks), [file, hunks]);
 
   const fileThreads = useMemo(() => threads.filter((t) => t.filePath === file.path), [threads, file.path]);
 
+  // A fresh diff invalidates drag anchors and shift-click range starts.
+  useEffect(() => {
+    dragStartRef.current = null;
+    pendingRangeRef.current = null;
+    lastAnchorRef.current = null;
+    setActiveRange(null);
+    setDragging(false);
+  }, [file]);
+
+  // Highlight ranges of committed multi-line threads (skips stale ones).
+  const threadRangeKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const t of fileThreads) {
+      if (t.needsReview || t.endLine == null) continue;
+      for (const k of sideRangeKeys(hunks, t.side, t.currentLine ?? t.originalLine, t.endLine)) keys.add(k);
+    }
+    return keys;
+  }, [fileThreads, hunks]);
+
+  const openComposer = useCallback(
+    (a: Anchor | null) => {
+      if (!a) return;
+      setComposer({ file: file.path, anchor: a });
+    },
+    [file.path],
+  );
+
+  const closeComposer = useCallback(() => {
+    setComposer(null);
+    setActiveRange(null);
+  }, []);
+
+  // Drag selection: mousedown starts, mouseenter extends while the button is
+  // held, mouseup (on a cell or anywhere on the window) finalizes. The
+  // in-flight selection lives in a ref so the finalize path never reads a
+  // stale render closure.
+  const handleMouseDown = useCallback(
+    (arg: { change: RdvChange }, e: React.MouseEvent) => {
+      if (e.button !== 0) return;
+      e.preventDefault(); // no text selection while dragging over code
+      dragStartRef.current = arg.change;
+      lastAnchorRef.current = changeToAnchor(arg.change);
+      const r = rangeSelection(hunks, arg.change, arg.change);
+      if (r) {
+        pendingRangeRef.current = r;
+        setActiveRange(r);
+      }
+      setDragging(true);
+    },
+    [hunks],
+  );
+
+  const handleMouseEnter = useCallback(
+    (arg: { change: RdvChange }) => {
+      if (!dragStartRef.current) return;
+      const r = rangeSelection(hunks, dragStartRef.current, arg.change);
+      if (r) {
+        pendingRangeRef.current = r;
+        setActiveRange(r);
+      }
+    },
+    [hunks],
+  );
+
+  const finalizeDrag = useCallback(() => {
+    if (!dragStartRef.current) return;
+    dragStartRef.current = null;
+    setDragging(false);
+    // Keep activeRange so the composer keeps the range highlighted.
+    const r = pendingRangeRef.current;
+    pendingRangeRef.current = null;
+    if (r) openComposer(r.anchor);
+  }, [openComposer]);
+
+  useEffect(() => {
+    if (!dragging) return;
+    const up = () => finalizeDrag();
+    window.addEventListener('mouseup', up);
+    return () => window.removeEventListener('mouseup', up);
+  }, [dragging, finalizeDrag]);
+
+  const handleMouseUp = useCallback(() => {
+    finalizeDrag();
+  }, [finalizeDrag]);
+
+  // Shift-click extends the range from the last clicked line (GitHub-style).
+  const handleClick = useCallback(
+    (arg: { change: RdvChange }, e: React.MouseEvent) => {
+      if (!e.shiftKey) return; // plain clicks are handled by mouse down/up
+      const from = lastAnchorRef.current;
+      if (from) {
+        const r = rangeSelection(hunks, from.change, arg.change);
+        if (r) {
+          setActiveRange(r);
+          openComposer(r.anchor);
+          return;
+        }
+      }
+      const a = changeToAnchor(arg.change);
+      if (a) {
+        setActiveRange(rangeSelection(hunks, arg.change, arg.change));
+        openComposer(a);
+      }
+    },
+    [hunks, openComposer],
+  );
+
+  const generateLineClassName = useCallback(
+    (genArg: { changes: RdvChange[]; defaultGenerate: () => string }) => {
+      const base = genArg.defaultGenerate();
+      const c = genArg.changes[0];
+      if (!c) return base;
+      const k = changeKey(c);
+      if (activeRange?.keys.has(k)) return `${base} range-selected`.trim();
+      if (threadRangeKeys.has(k)) return `${base} thread-range`.trim();
+      return base;
+    },
+    [activeRange, threadRangeKeys],
+  );
+
+  // Inline widgets: chips under their line, the expanded thread box under the
+  // END of its range, and the composer under the end of the active selection
+  // (GitHub renders comment boxes below the last selected line). A composer
+  // takes over the slot of a thread anchored at the same spot.
   const widgets = useMemo(() => {
     const map: Record<string, React.ReactNode> = {};
+    const composerKey = composer ? changeKeyAt(hunks, composer.anchor.side, composer.anchor.endLine ?? composer.anchor.line) : null;
+    const threadAnchor = (t: ReviewThread): Anchor => ({
+      side: t.side,
+      line: t.currentLine ?? t.originalLine,
+      endLine: null,
+      change: t.side === 'new'
+        ? { type: 'normal' as const, content: '', oldLineNumber: t.currentLine ?? t.originalLine, newLineNumber: t.currentLine ?? t.originalLine }
+        : { type: 'delete' as const, content: '', lineNumber: t.currentLine ?? t.originalLine },
+    });
     for (const t of fileThreads) {
       const key = threadWidgetKey(file, t);
       if (!key) continue;
-      map[key] = (
-        <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
-          <ThreadChip t={t} expanded={expandedThread === t.id} onClick={() => setExpandedThread(expandedThread === t.id ? null : t.id)} />
-          <button
-            className="comment-trigger"
-            title="Add comment"
-            onClick={(e) => {
-              e.stopPropagation();
-              setComposer({
-                file: file.path,
-                anchor: {
-                  side: t.side,
-                  line: t.currentLine ?? t.originalLine,
-                  change: t.side === 'new' ? { type: 'normal', content: '', oldLineNumber: t.currentLine ?? t.originalLine, newLineNumber: t.currentLine ?? t.originalLine } : { type: 'delete', content: '', lineNumber: t.currentLine ?? t.originalLine },
-                },
-              });
+      if (key === composerKey) continue; // composer owns this slot
+      if (expandedThread === t.id) {
+        map[key] = (
+          <div style={{ padding: '2px 0' }}>
+            <ThreadBox t={t} onChanged={onThreadsChanged} canAsk={canAsk} />
+            <div style={{ display: 'flex', gap: 4, alignItems: 'center', marginTop: 4 }}>
+              <button
+                className="comment-trigger"
+                title="Add comment"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setComposer({ file: file.path, anchor: threadAnchor(t) });
+                }}
+              >＋</button>
+            </div>
+          </div>
+        );
+      } else {
+        map[key] = (
+          <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+            <ThreadChip t={t} expanded={expandedThread === t.id} onClick={() => setExpandedThread(expandedThread === t.id ? null : t.id)} />
+            <button
+              className="comment-trigger"
+              title="Add comment"
+              onClick={(e) => {
+                e.stopPropagation();
+                setComposer({ file: file.path, anchor: threadAnchor(t) });
+              }}
+            >＋</button>
+          </div>
+        );
+      }
+    }
+    if (composer && composerKey) {
+      map[composerKey] = (
+        <div style={{ padding: '2px 0' }}>
+          <Composer
+            file={composer.file}
+            anchor={composer.anchor}
+            onCancel={closeComposer}
+            onSaved={() => {
+              closeComposer();
+              onThreadsChanged();
             }}
-          >＋</button>
+          />
         </div>
       );
     }
     return map;
-  }, [fileThreads, file, expandedThread]);
-
-  const handleLineClick = useCallback(
-    (arg: { change: RdvChange }) => {
-      const a = changeToAnchor(arg.change);
-      if (a) setComposer({ file: file.path, anchor: a });
-    },
-    [file.path],
-  );
+  }, [fileThreads, file, expandedThread, composer, hunks, canAsk, onThreadsChanged, closeComposer]);
 
   if (file.binary || file.oversized) {
     return (
@@ -369,22 +536,18 @@ function DiffBlock({
         tokens={tokens as never}
         renderToken={renderToken as never}
         widgets={widgets}
-        codeEvents={{ onClick: handleLineClick as never }}
+        generateLineClassName={generateLineClassName as never}
+        codeEvents={{
+          onClick: handleClick as never,
+          onMouseDown: handleMouseDown as never,
+          onMouseEnter: handleMouseEnter as never,
+          onMouseUp: handleMouseUp as never,
+        }}
       />
-      {composer && (
-        <Composer
-          file={composer.file}
-          anchor={composer.anchor}
-          onCancel={() => setComposer(null)}
-          onSaved={() => {
-            setComposer(null);
-            onThreadsChanged();
-          }}
-        />
-      )}
       <div style={{ padding: '4px 10px' }}>
+        {/* Fallback for expanded threads whose line is no longer in the diff. */}
         {fileThreads
-          .filter((t) => expandedThread === t.id)
+          .filter((t) => expandedThread === t.id && !threadWidgetKey(file, t))
           .map((t) => (
             <ThreadBox key={t.id} t={t} onChanged={onThreadsChanged} canAsk={canAsk} />
           ))}

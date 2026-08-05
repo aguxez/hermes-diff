@@ -6,7 +6,8 @@ import { mkdtempSync, rmSync, writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { parseWorktreeList, resolveBase, parsePorcelainV2 } from '../src/worktrees';
-import { parseUnifiedDiff, parseNameStatus, computeDiff } from '../src/diff';
+import { parseUnifiedDiff, parseNameStatus, computeDiff, resolveThreadSelection } from '../src/diff';
+import { rangeSelection } from '../client/diff-utils';
 import { sessionWorkspaceMatches } from '../src/hermes/contract';
 import { findMarkerInMessages, findHermesReplyAfter } from '../src/flows';
 import { validBaseRef } from '../src/security';
@@ -14,7 +15,7 @@ import { openDb, Store } from '../src/db';
 import { WorktreeCoordinator } from '../src/coordinator';
 import { Logger } from '../src/util';
 import { git } from '../src/git';
-import type { ReviewThread } from '../src/shared';
+import type { ReviewThread, DiffLine } from '../src/shared';
 
 const logger = new Logger(false);
 
@@ -271,6 +272,7 @@ describe('diff computation on a real repository', () => {
       side: 'new',
       originalLine: anchorLine.newLine!,
       currentLine: anchorLine.newLine!,
+      endLine: null,
       hunkHeader: hunk.header,
       hunkHash: hunk.hash,
       contextBefore: hunk.lines.slice(Math.max(0, idx - 2), idx).map((l) => l.content),
@@ -312,5 +314,210 @@ describe('diff computation on a real repository', () => {
     const afterChange = store.getThread('thread-1')!;
     expect(afterChange.needsReview).toBe(true);
     expect(afterChange.anchorNote).toBe('Hunk changed or removed');
+  });
+});
+
+describe('multi-line comment selections', () => {
+  // ctx 1 / del 2 / add 2 / add 3 / ctx 3(old)-4(new)
+  const lines: DiffLine[] = [
+    { type: 'ctx', oldLine: 1, newLine: 1, content: 'a' },
+    { type: 'del', oldLine: 2, newLine: null, content: 'b' },
+    { type: 'add', oldLine: null, newLine: 2, content: 'c' },
+    { type: 'add', oldLine: null, newLine: 3, content: 'd' },
+    { type: 'ctx', oldLine: 3, newLine: 4, content: 'e' },
+  ];
+
+  test('resolveThreadSelection: single line', () => {
+    const r = resolveThreadSelection(lines, 'new', 2, null);
+    expect(r).toEqual({ idxStart: 2, idxEnd: 2, selected: ['c'], end: 2 });
+  });
+
+  test('resolveThreadSelection: range within one side', () => {
+    const r = resolveThreadSelection(lines, 'new', 2, 3)!;
+    expect(r.idxStart).toBe(2);
+    expect(r.idxEnd).toBe(3);
+    expect(r.selected).toEqual(['c', 'd']);
+    expect(r.end).toBe(3);
+  });
+
+  test('resolveThreadSelection: reversed endpoints normalize', () => {
+    const r = resolveThreadSelection(lines, 'new', 3, 2)!;
+    expect(r.idxStart).toBe(2);
+    expect(r.idxEnd).toBe(3);
+    expect(r.end).toBe(3);
+  });
+
+  test('resolveThreadSelection: old-side range captures the hunk slice', () => {
+    const r = resolveThreadSelection(lines, 'old', 2, 3)!;
+    // Indices 1..4: the del line, the two intermediate adds, and the ctx line
+    // (exact hunk sequence is what anchoring needs).
+    expect(r.selected).toEqual(['b', 'c', 'd', 'e']);
+    expect(r.end).toBe(3);
+  });
+
+  test('resolveThreadSelection: end line on the other side rejected', () => {
+    // new-side end 2 exists, but as an old-side comment old line 2 is a del:
+    // an endLine that exists only on the other side must fail.
+    expect(resolveThreadSelection(lines, 'old', 2, 4)).toBeNull();
+    expect(resolveThreadSelection(lines, 'new', 99, null)).toBeNull();
+  });
+
+  test('rangeSelection: new-side range over added lines', () => {
+    const hunks = [
+      {
+        content: '@@ -1,3 +1,4 @@',
+        oldStart: 1,
+        oldLines: 3,
+        newStart: 1,
+        newLines: 4,
+        changes: [
+          { type: 'normal', content: 'a', oldLineNumber: 1, newLineNumber: 1 },
+          { type: 'delete', content: 'b', lineNumber: 2 },
+          { type: 'insert', content: 'c', lineNumber: 2 },
+          { type: 'insert', content: 'd', lineNumber: 3 },
+          { type: 'normal', content: 'e', oldLineNumber: 3, newLineNumber: 4 },
+        ],
+      },
+    ] as const;
+    const insC = hunks[0].changes[2];
+    const insD = hunks[0].changes[3];
+    const r = rangeSelection(hunks as never, insC as never, insD as never)!;
+    expect(r.anchor.line).toBe(2);
+    expect(r.anchor.endLine).toBe(3);
+    expect(r.anchor.side).toBe('new');
+    expect([...r.keys].sort()).toEqual(['I2', 'I3']);
+  });
+
+  test('rangeSelection: clamps onto the start side (never spans +/-)', () => {
+    const hunks = [
+      {
+        content: '@@ -1,3 +1,4 @@',
+        oldStart: 1,
+        oldLines: 3,
+        newStart: 1,
+        newLines: 4,
+        changes: [
+          { type: 'normal', content: 'a', oldLineNumber: 1, newLineNumber: 1 },
+          { type: 'delete', content: 'b', lineNumber: 2 },
+          { type: 'insert', content: 'c', lineNumber: 2 },
+          { type: 'insert', content: 'd', lineNumber: 3 },
+          { type: 'normal', content: 'e', oldLineNumber: 3, newLineNumber: 4 },
+        ],
+      },
+    ] as const;
+    const delB = hunks[0].changes[1];
+    const insC = hunks[0].changes[2];
+    // start on an insert, drag onto the delete: clamps back to the insert
+    const r = rangeSelection(hunks as never, insC as never, delB as never)!;
+    expect(r.anchor.line).toBe(2);
+    expect(r.anchor.endLine).toBeNull();
+    expect([...r.keys]).toEqual(['I2']);
+    // start on a delete, extend down over context: old-side range
+    const ctxE = hunks[0].changes[4];
+    const r2 = rangeSelection(hunks as never, delB as never, ctxE as never)!;
+    expect(r2.anchor.side).toBe('old');
+    expect(r2.anchor.line).toBe(2);
+    expect(r2.anchor.endLine).toBe(3);
+    expect([...r2.keys].sort()).toEqual(['D2', 'N3']);
+  });
+
+  test('rangeSelection: endpoints in different hunks rejected', () => {
+    const h1 = { content: '@@ -1,1 +1,1 @@', oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, changes: [{ type: 'insert', content: 'x', lineNumber: 1 }] };
+    const h2 = { content: '@@ -5,1 +5,1 @@', oldStart: 5, oldLines: 1, newStart: 5, newLines: 1, changes: [{ type: 'insert', content: 'y', lineNumber: 5 }] };
+    expect(rangeSelection([h1, h2] as never, h1.changes[0] as never, h2.changes[0] as never)).toBeNull();
+  });
+});
+
+describe('multi-line thread persistence and re-anchoring', () => {
+  let dir: string;
+  let wt: string;
+  let store: Store;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'prd-ml-'));
+    wt = join(dir, 'wt');
+    mkdirSync(wt, { recursive: true });
+    await fixtureGit(['init', '-q', '-b', 'main'], wt);
+    await fixtureGit(['config', 'user.email', 't@t'], wt);
+    await fixtureGit(['config', 'user.name', 't'], wt);
+    mkdirSync(join(wt, 'src'), { recursive: true });
+    writeFileSync(join(wt, 'src', 'a.ts'), 'export const A = 1;\nexport const B = 2;\n');
+    await fixtureGit(['add', '-A'], wt);
+    await fixtureGit(['commit', '-qm', 'init'], wt);
+    writeFileSync(join(wt, 'src', 'a.ts'), 'export const A = 1;\nexport const B = 2;\nexport const C = 3;\nexport const D = 4;\n');
+    store = new Store(openDb(join(dir, 'review.db')));
+  });
+
+  afterAll(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('endLine round-trips through the store and survives reAnchor', async () => {
+    const head = (await git(['rev-parse', 'HEAD'], { cwd: wt }, logger)).stdout.trim();
+    const { snapshot } = await computeDiff(wt, 'main', head, logger);
+    const file = snapshot.files.find((f) => f.path === 'src/a.ts')!;
+    const hunk = file.hunks[0];
+    const adds = hunk.lines.filter((l) => l.type === 'add');
+    expect(adds.length).toBeGreaterThanOrEqual(2);
+    const [l1, l2] = adds;
+
+    const repoId = store.upsertRepo(join(wt, '.git'), wt);
+    store.upsertWorktree({
+      id: 'wt-ml',
+      repo_id: repoId,
+      git_dir: join(wt, '.git'),
+      current_path: wt,
+      branch: 'main',
+      detached_commit: head,
+      base_ref: 'main',
+      linked_session_id: null,
+      session_title: null,
+      link_verified: 0,
+      link_mode: 'api',
+      path_confirmed: 1,
+    });
+
+    const thread: ReviewThread = {
+      id: 'thread-range-1',
+      worktreeId: 'wt-ml',
+      filePath: 'src/a.ts',
+      anchorFilePath: 'src/a.ts',
+      side: 'new',
+      originalLine: l1.newLine!,
+      currentLine: l1.newLine!,
+      endLine: l2.newLine!,
+      hunkHeader: hunk.header,
+      hunkHash: hunk.hash,
+      contextBefore: hunk.lines.slice(Math.max(0, hunk.lines.indexOf(l1) - 2), hunk.lines.indexOf(l1)).map((l) => l.content),
+      contextAfter: hunk.lines.slice(hunk.lines.indexOf(l2) + 1, hunk.lines.indexOf(l2) + 3).map((l) => l.content),
+      selectedLines: [l1.content, l2.content],
+      diffHash: snapshot.diffHash,
+      fileHash: file.fileHash,
+      state: 'draft',
+      needsReview: false,
+      resolved: false,
+      anchorNote: null,
+      createdAt: 0,
+      updatedAt: 0,
+      messages: [],
+      opId: null,
+    };
+    store.insertThread(thread);
+
+    const got = store.getThread('thread-range-1')!;
+    expect(got.endLine).toBe(l2.newLine!);
+    expect(got.selectedLines).toEqual([l1.content, l2.content]);
+
+    // Re-anchor against the identical diff: the range keeps both endpoints.
+    const coordinator = new WorktreeCoordinator('wt-ml', wt, {
+      store,
+      logger,
+      onEvent: { state: () => undefined, diff: () => undefined },
+    });
+    coordinator.reAnchorThread(got, snapshot);
+    const after = store.getThread('thread-range-1')!;
+    expect(after.needsReview).toBe(false);
+    expect(after.currentLine).toBe(l1.newLine!);
+    expect(after.endLine).toBe(l2.newLine!);
   });
 });

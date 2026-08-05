@@ -19,6 +19,7 @@ import {
   type WorktreeEntry,
 } from './worktrees';
 import { createSecurityContext, requireCsrf, validBaseRef, containedPath } from './security';
+import { resolveThreadSelection } from './diff';
 import { Logger, now, shortId, sha256Hex } from './util';
 import { git } from './git';
 import type {
@@ -844,11 +845,13 @@ export class ReviewServer {
       file?: unknown;
       side?: unknown;
       line?: unknown;
+      endLine?: unknown;
       text?: unknown;
     } | null;
     const file = typeof body?.file === 'string' ? body.file : '';
     const side = body?.side === 'old' ? 'old' : body?.side === 'new' ? 'new' : null;
     const line = typeof body?.line === 'number' ? body.line : null;
+    const endLine = typeof body?.endLine === 'number' ? body.endLine : null;
     const text = typeof body?.text === 'string' ? body.text.trim() : '';
     if (!file || !side || !line || !text) return this.json({ error: 'file, side, line, text required' }, 400);
     if (text.length > 8000) return this.json({ error: 'Comment too long (8000 max)' }, 400);
@@ -860,12 +863,13 @@ export class ReviewServer {
     const hunk = df.hunks.find((h) => (side === 'old' ? line >= h.oldStart && line < h.oldStart + h.oldLines : line >= h.newStart && line < h.newStart + h.newLines));
     if (!hunk) return this.json({ error: 'Line not in any hunk' }, 400);
 
-    // Selected lines + exact context for anchoring.
-    const idx = hunk.lines.findIndex((l) => (side === 'old' ? l.oldLine === line : l.newLine === line));
-    if (idx < 0) return this.json({ error: 'Line not found' }, 400);
-    const selected = [hunk.lines[idx].content];
-    const before = hunk.lines.slice(Math.max(0, idx - 3), idx).map((l) => l.content);
-    const after = hunk.lines.slice(idx + 1, idx + 4).map((l) => l.content);
+    // Selected lines + exact context for anchoring. A range must stay on one
+    // side and inside one hunk; the endpoints may arrive in any order.
+    const sel = resolveThreadSelection(hunk.lines, side, line, endLine);
+    if (!sel) return this.json({ error: 'Selection must be within one hunk on the same side' }, 400);
+    const before = hunk.lines.slice(Math.max(0, sel.idxStart - 3), sel.idxStart).map((l) => l.content);
+    const after = hunk.lines.slice(sel.idxEnd + 1, sel.idxEnd + 4).map((l) => l.content);
+    const anchorLine = side === 'old' ? hunk.lines[sel.idxStart].oldLine! : hunk.lines[sel.idxStart].newLine!;
 
     const t: ReviewThread = {
       id: crypto.randomUUID(),
@@ -873,13 +877,14 @@ export class ReviewServer {
       filePath: df.path,
       anchorFilePath: df.oldPath ?? df.path,
       side,
-      originalLine: line,
-      currentLine: line,
+      originalLine: anchorLine,
+      currentLine: anchorLine,
+      endLine: sel.end === anchorLine ? null : sel.end,
       hunkHeader: hunk.header,
       hunkHash: hunk.hash,
       contextBefore: before,
       contextAfter: after,
-      selectedLines: selected,
+      selectedLines: sel.selected,
       diffHash: diff.diffHash,
       fileHash: df.fileHash,
       state: 'draft',

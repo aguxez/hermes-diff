@@ -266,11 +266,23 @@ export class WorktreeCoordinator {
         ? line.newLine ?? t.currentLine
         : line.oldLine ?? t.currentLine;
     const moved = newCurrent !== null && newCurrent !== t.currentLine;
+    // A range keeps its extent: the end line is the last selected line.
+    const endIdx = anchorIdx + t.selectedLines.length - 1;
+    const endLine = hunk.lines[endIdx];
+    const newEnd =
+      t.side === 'new'
+        ? endLine.newLine ?? t.endLine
+        : endLine.oldLine ?? t.endLine;
+    const rangeLabel =
+      newEnd !== null && newEnd !== newCurrent
+        ? `lines ${newCurrent}–${newEnd}`
+        : `line ${newCurrent}`;
     store.updateThread(t.id, {
       filePath: file.path,
       currentLine: newCurrent,
+      endLine: newEnd === newCurrent ? null : newEnd,
       needsReview: false,
-      anchorNote: moved ? `Hunk moved; line updated to ${newCurrent}` : null,
+      anchorNote: moved ? `Hunk moved; ${rangeLabel} updated` : null,
     });
   }
 }
