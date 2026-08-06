@@ -119,10 +119,13 @@ textarea { resize: vertical; min-height: 64px; }
 /* collapse/expand chevron */
 .collapse-toggle { font-size: 11px; padding: 1px 6px; border-radius: 6px; border: 1px solid transparent; color: var(--fg-faint); background: transparent; cursor: pointer; line-height: 1.6; flex: none; }
 .collapse-toggle:hover { border-color: var(--border); color: var(--fg); }
-.review-main { padding: 12px 16px; overflow-x: auto; }
+/* overflow: clip (not auto) — a scroll container would disable sticky headers; diff lines wrap anyway */
+.review-main { padding: 12px 16px; overflow-x: clip; }
 
-.diff-file-block { margin-bottom: 22px; border: 1px solid var(--border-soft); border-radius: 8px; overflow: hidden; }
-.diff-file-head { display: flex; gap: 8px; align-items: center; padding: 7px 10px; background: var(--bg-soft); border-bottom: 1px solid var(--border-soft); font-family: var(--mono); font-size: 12px; cursor: pointer; }
+/* overflow: clip keeps the corners but does not trap the sticky header like hidden does */
+.diff-file-block { margin-bottom: 22px; border: 1px solid var(--border-soft); border-radius: 8px; overflow: clip; scroll-margin-top: 45px; }
+/* header follows the user below the app bar; the next file's header pushes it away */
+.diff-file-head { display: flex; gap: 8px; align-items: center; padding: 7px 10px; background: var(--bg-soft); border-bottom: 1px solid var(--border-soft); font-family: var(--mono); font-size: 12px; cursor: pointer; position: sticky; top: 45px; }
 .diff-file-head:hover { background: var(--bg-raise); }
 .diff-file-head .status { font-weight: 700; }
 .status-a { color: var(--green); } .status-d { color: var(--red); } .status-r { color: var(--purple); } .status-m { color: var(--accent); } .status-u { color: var(--yellow); }
