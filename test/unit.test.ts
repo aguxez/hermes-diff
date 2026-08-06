@@ -227,6 +227,10 @@ describe('diff computation on a real repository', () => {
     const bin = paths.get('data.bin')!;
     expect(bin.binary).toBe(true);
     expect(bin.hunks).toHaveLength(0);
+    // oldSource: merge-base content for whole-document highlighting;
+    // untracked files have no base version.
+    expect(paths.get('README.md')!.oldSource).toBe('# hi\n');
+    expect(paths.get('src/b.ts')!.oldSource).toBeUndefined();
     for (const f of snapshot.files) {
       expect(f.fileHash).toHaveLength(64);
       for (const h of f.hunks) expect(h.hash).toHaveLength(64);

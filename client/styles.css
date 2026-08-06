@@ -71,7 +71,7 @@ textarea { resize: vertical; min-height: 64px; }
 .muted { color: var(--fg-dim); }
 .faint { color: var(--fg-faint); }
 .mono { font-family: var(--mono); font-size: 12px; }
-.code { font-family: var(--mono); font-size: 12px; background: var(--bg); border: 1px solid var(--border-soft); border-radius: 6px; padding: 8px 10px; overflow-x: auto; white-space: pre; }
+.cli-code { font-family: var(--mono); font-size: 12px; background: var(--bg); border: 1px solid var(--border-soft); border-radius: 6px; padding: 8px 10px; overflow-x: auto; white-space: pre; }
 
 /* --- setup banner --- */
 .setup-banner { display: flex; gap: 14px; align-items: flex-start; }
@@ -211,6 +211,9 @@ textarea { resize: vertical; min-height: 64px; }
   --diff-code-selected-background-color: rgba(210, 153, 34, 0.20);
   --diff-code-selected-text-color: var(--fg);
   --diff-omit-gutter-line-color: var(--yellow);
+  /* react-diff-view defaults to Consolas,Courier,monospace — Courier on
+     macOS renders fence backticks worst. Use the app's own mono stack. */
+  --diff-font-family: var(--mono);
 }
 .diff { font-size: 12px; }
 .diff .diff-gutter { color: var(--fg-faint); font-size: 11px; }
@@ -232,6 +235,11 @@ textarea { resize: vertical; min-height: 64px; }
 .token.title { color: #ffa657; font-weight: 600; }
 .token.important, .token.bold { font-weight: bold; }
 .token.italic { font-style: italic; }
+/* Fenced code blocks in markdown: dim the fence markers and the language
+   label (direct children of the `code` token only — inner code-block tokens
+   keep their language highlighting). */
+.token.code > .token.punctuation { color: var(--fg-faint); }
+.token.code > .token.code-language { color: var(--fg-faint); }
 
 /* Diff rows keep hover affordance for the line-click comment composer. */
 .diff-line:hover .diff-code { background-color: rgba(88, 166, 255, 0.08); }

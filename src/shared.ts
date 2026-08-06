@@ -132,6 +132,10 @@ export interface DiffFile {
   oldLines: number;
   newLines: number;
   hunks: DiffHunk[];
+  // Merge-base content for whole-document highlighting: without it the
+  // client tokenizes only the hunk slice and fenced code blocks flip
+  // between highlighted and broken as hunk coverage changes.
+  oldSource?: string;
   // Review-progress view state, filled by the server from the worktree's
   // file_views store (absent in stored snapshots). `viewed` is true only
   // while the file's diff content is unchanged since it was marked; new

@@ -59,7 +59,7 @@ export function SetupPanel({ contract, setup, onRecheck }: { contract: ContractR
               <div className="change">{contract.gap.api_change}</div>
             </div>
           )}
-          <div className="code" style={{ marginTop: 10 }}>
+          <div className="cli-code" style={{ marginTop: 10 }}>
             {`# Enable the Hermes API server (separate explicit step):
 echo 'API_SERVER_ENABLED=true' >> ~/.hermes/.env
 echo 'API_SERVER_KEY=<generated-key>' >> ~/.hermes/.env   # keep CORS disabled

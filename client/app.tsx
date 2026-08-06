@@ -103,7 +103,7 @@ export function App() {
       {state.repo?.valid === false ? (
         <div className="notice err">
           {state.repo.error}. Run the bridge from inside a git repository:
-          <div className="code">bun run start -- --repo "$PWD" --host 127.0.0.1 --port 47831</div>
+          <div className="cli-code">bun run start -- --repo "$PWD" --host 127.0.0.1 --port 47831</div>
         </div>
       ) : (
         <>

@@ -109,6 +109,9 @@ export function fileTokens(file: DiffFile, hunks: RdvHunk[]): RdvTokens | null {
       highlight: true,
       refractor,
       language: lang,
+      // Whole-document highlighting: oldSource rebuilds both sides as full
+      // documents so fences no longer depend on hunk coverage.
+      oldSource: file.oldSource,
     }) as unknown as RdvTokens;
   } catch {
     return null;

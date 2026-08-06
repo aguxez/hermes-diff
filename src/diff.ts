@@ -166,6 +166,21 @@ async function readWorktreeFile(worktreePath: string, rel: string): Promise<Uint
   }
 }
 
+// Merge-base blob for whole-document highlighting; capped like the diff itself.
+async function oldSourceFor(
+  worktreePath: string,
+  mergeBase: string,
+  path: string,
+  lang: string | null,
+  logger: Logger,
+): Promise<string | undefined> {
+  if (!lang) return undefined;
+  // cat-file -p <mergeBase>:<path> — read-only and already allowlisted.
+  const r = await git(['cat-file', '-p', `${mergeBase}:${path}`], { cwd: worktreePath, allowFail: true }, logger);
+  if (r.code !== 0 || r.stdout.length > MAX_FILE_BYTES) return undefined;
+  return r.stdout;
+}
+
 export interface ComputedDiff {
   snapshot: DiffSnapshot;
   skippedFiles: number;
@@ -272,6 +287,13 @@ export async function computeDiff(
       }
     }
     const fileHash = sha256Hex(raw.stdout);
+    const oldSource = await oldSourceFor(
+      worktreePath,
+      baseInfo.mergeBase,
+      entry.origPath ?? entry.path,
+      langForPath(entry.path),
+      logger,
+    );
     addFile({
       path: entry.path,
       oldPath: entry.origPath,
@@ -285,6 +307,7 @@ export async function computeDiff(
       oldLines,
       newLines,
       hunks,
+      oldSource,
     });
   }
 
