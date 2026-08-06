@@ -50,6 +50,7 @@ export function openDb(dbPath: string): Database {
       link_verified INTEGER NOT NULL DEFAULT 0,
       link_mode TEXT NOT NULL DEFAULT 'api',
       path_confirmed INTEGER NOT NULL DEFAULT 0,
+      file_views TEXT NOT NULL DEFAULT '{}',
       UNIQUE(repo_id, git_dir)
     );
     CREATE TABLE IF NOT EXISTS session_link (
@@ -130,6 +131,13 @@ export function openDb(dbPath: string): Database {
   // v0.3: multi-line comment ranges. Existing databases get the column here.
   try {
     db.run('ALTER TABLE thread ADD COLUMN end_line INTEGER');
+  } catch {
+    // column already exists
+  }
+  // v0.4: per-file review progress (path -> diff hash at mark time). Views
+  // are only read/written per worktree, so one JSON column beats a table.
+  try {
+    db.run("ALTER TABLE worktree ADD COLUMN file_views TEXT NOT NULL DEFAULT '{}'");
   } catch {
     // column already exists
   }
@@ -269,6 +277,27 @@ export class Store {
     this.db
       .query('UPDATE worktree SET link_verified = ? WHERE id = ?')
       .run(verified ? 1 : 0, worktreeId);
+  }
+
+  // ---- file views ----------------------------------------------------------
+  // Per-file review progress, one JSON column on the worktree row: a map of
+  // file path -> diff content hash at the moment the reviewer marked it. A
+  // later hash means new updates, so the file reads as unviewed again.
+  getFileViews(worktreeId: string): Map<string, string> {
+    const row = this.db
+      .query('SELECT file_views FROM worktree WHERE id = ?')
+      .get(worktreeId) as { file_views: string } | null;
+    try {
+      return new Map(Object.entries(JSON.parse(row?.file_views ?? '{}') as Record<string, string>));
+    } catch {
+      return new Map();
+    }
+  }
+
+  setFileViews(worktreeId: string, views: Map<string, string>) {
+    this.db
+      .query('UPDATE worktree SET file_views = ? WHERE id = ?')
+      .run(JSON.stringify(Object.fromEntries(views)), worktreeId);
   }
 
   // ---- diff snapshots ----------------------------------------------------

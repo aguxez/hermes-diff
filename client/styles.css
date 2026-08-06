@@ -109,12 +109,21 @@ textarea { resize: vertical; min-height: 64px; }
 .file-list-item { display: flex; justify-content: space-between; gap: 8px; padding: 5px 8px; border-radius: 6px; cursor: pointer; font-family: var(--mono); font-size: 12px; }
 .file-list-item:hover { background: var(--bg-raise); }
 .file-list-item.active { background: var(--accent-soft); }
+.file-list-item.viewed { opacity: 0.55; }
 .file-list-item .tag { color: var(--fg-faint); }
 .file-list-item .count { color: var(--fg-dim); }
+/* per-file review progress */
+.view-toggle { font-size: 11px; padding: 1px 7px; border-radius: 12px; border: 1px solid var(--border); color: var(--fg-dim); background: transparent; cursor: pointer; line-height: 1.6; flex: none; }
+.view-toggle:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.diff-file-head .view-toggle { margin-left: auto; }
+/* collapse/expand chevron */
+.collapse-toggle { font-size: 11px; padding: 1px 6px; border-radius: 6px; border: 1px solid transparent; color: var(--fg-faint); background: transparent; cursor: pointer; line-height: 1.6; flex: none; }
+.collapse-toggle:hover { border-color: var(--border); color: var(--fg); }
 .review-main { padding: 12px 16px; overflow-x: auto; }
 
 .diff-file-block { margin-bottom: 22px; border: 1px solid var(--border-soft); border-radius: 8px; overflow: hidden; }
-.diff-file-head { display: flex; gap: 8px; align-items: center; padding: 7px 10px; background: var(--bg-soft); border-bottom: 1px solid var(--border-soft); font-family: var(--mono); font-size: 12px; }
+.diff-file-head { display: flex; gap: 8px; align-items: center; padding: 7px 10px; background: var(--bg-soft); border-bottom: 1px solid var(--border-soft); font-family: var(--mono); font-size: 12px; cursor: pointer; }
+.diff-file-head:hover { background: var(--bg-raise); }
 .diff-file-head .status { font-weight: 700; }
 .status-a { color: var(--green); } .status-d { color: var(--red); } .status-r { color: var(--purple); } .status-m { color: var(--accent); } .status-u { color: var(--yellow); }
 .placeholder { padding: 10px; color: var(--fg-dim); font-size: 12px; background: var(--bg-soft); }

@@ -41,6 +41,56 @@ function statusClass(f: DiffFile): string {
   }
 }
 
+// Toggle button for the per-file review-progress marker. A viewed file stays
+// marked only while its diff content is unchanged; new updates reopen it.
+function ViewToggle({
+  file,
+  viewsBusy,
+  onToggleViewed,
+}: {
+  file: DiffFile;
+  viewsBusy: boolean;
+  onToggleViewed: (f: DiffFile) => void;
+}) {
+  return (
+    <button
+      className="view-toggle"
+      disabled={viewsBusy}
+      title={file.viewed ? 'Mark as not viewed' : 'Mark as viewed (reopens on new updates)'}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggleViewed(file);
+      }}
+    >
+      {file.viewed ? '✓ viewed' : '○ mark viewed'}
+    </button>
+  );
+}
+
+// Chevron that collapses/expands a diff file block. Collapse is derived from
+// the viewed marker (GitHub-style: viewed files stay collapsed across
+// reloads) plus a session-only manual override.
+function CollapseToggle({
+  collapsed,
+  onToggle,
+}: {
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      className="collapse-toggle"
+      title={collapsed ? 'Expand file' : 'Collapse file'}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle();
+      }}
+    >
+      {collapsed ? '▸' : '▾'}
+    </button>
+  );
+}
+
 // ---- thread widget --------------------------------------------------------
 function ThreadBox({
   t,
@@ -300,11 +350,19 @@ function DiffBlock({
   threads,
   onThreadsChanged,
   canAsk,
+  onToggleViewed,
+  viewsBusy,
+  collapsed,
+  onSetCollapsed,
 }: {
   file: DiffFile;
   threads: ReviewThread[];
   onThreadsChanged: () => void;
   canAsk: boolean;
+  onToggleViewed: (f: DiffFile) => void;
+  viewsBusy: boolean;
+  collapsed: boolean;
+  onSetCollapsed: (path: string, collapsed: boolean) => void;
 }) {
   const [composer, setComposer] = useState<ComposerState | null>(null);
   const [expandedThread, setExpandedThread] = useState<string | null>(null);
@@ -510,48 +568,60 @@ function DiffBlock({
   if (file.binary || file.oversized) {
     return (
       <div className="diff-file-block">
-        <div className="diff-file-head">
+        <div className="diff-file-head" onClick={() => onSetCollapsed(file.path, !collapsed)}>
+          <CollapseToggle collapsed={collapsed} onToggle={() => onSetCollapsed(file.path, !collapsed)} />
           <span className={`status ${statusClass(file)}`}>{file.status.toUpperCase().slice(0, 1)}</span>
           <span className="mono">{file.path}</span>
+          {file.updatedSinceViewed && <span className="badge warn">updated</span>}
+          <ViewToggle file={file} viewsBusy={viewsBusy} onToggleViewed={onToggleViewed} />
         </div>
-        <div className="placeholder">
-          {file.binary ? `Binary file (${file.size} bytes) — diff not shown` : file.oversized ? `File too large (${(file.size / 1024).toFixed(0)} KB) — diff not shown` : 'File unreadable'}
-        </div>
+        {!collapsed && (
+          <div className="placeholder">
+            {file.binary ? `Binary file (${file.size} bytes) — diff not shown` : file.oversized ? `File too large (${(file.size / 1024).toFixed(0)} KB) — diff not shown` : 'File unreadable'}
+          </div>
+        )}
       </div>
     );
   }
 
   return (
     <div className="diff-file-block" id={`file-${file.path}`}>
-      <div className="diff-file-head">
+      <div className="diff-file-head" onClick={() => onSetCollapsed(file.path, !collapsed)}>
+        <CollapseToggle collapsed={collapsed} onToggle={() => onSetCollapsed(file.path, !collapsed)} />
         <span className={`status ${statusClass(file)}`}>{fileHeader(file).slice(0, 1)}</span>
         <span className="mono">{file.path}</span>
         <span className="faint">+{file.newLines}/−{file.oldLines}</span>
         <span className="faint">{fileThreads.length} thread(s)</span>
+        {file.updatedSinceViewed && <span className="badge warn">updated</span>}
+        <ViewToggle file={file} viewsBusy={viewsBusy} onToggleViewed={onToggleViewed} />
       </div>
-      <Diff
-        diffType={file.status === 'added' || file.status === 'untracked' ? 'add' : file.status === 'deleted' ? 'delete' : 'modify'}
-        viewType="unified"
-        hunks={hunks as never}
-        tokens={tokens as never}
-        renderToken={renderToken as never}
-        widgets={widgets}
-        generateLineClassName={generateLineClassName as never}
-        codeEvents={{
-          onClick: handleClick as never,
-          onMouseDown: handleMouseDown as never,
-          onMouseEnter: handleMouseEnter as never,
-          onMouseUp: handleMouseUp as never,
-        }}
-      />
-      <div style={{ padding: '4px 10px' }}>
-        {/* Fallback for expanded threads whose line is no longer in the diff. */}
-        {fileThreads
-          .filter((t) => expandedThread === t.id && !threadWidgetKey(file, t))
-          .map((t) => (
-            <ThreadBox key={t.id} t={t} onChanged={onThreadsChanged} canAsk={canAsk} />
-          ))}
-      </div>
+      {!collapsed && (
+        <Diff
+          diffType={file.status === 'added' || file.status === 'untracked' ? 'add' : file.status === 'deleted' ? 'delete' : 'modify'}
+          viewType="unified"
+          hunks={hunks as never}
+          tokens={tokens as never}
+          renderToken={renderToken as never}
+          widgets={widgets}
+          generateLineClassName={generateLineClassName as never}
+          codeEvents={{
+            onClick: handleClick as never,
+            onMouseDown: handleMouseDown as never,
+            onMouseEnter: handleMouseEnter as never,
+            onMouseUp: handleMouseUp as never,
+          }}
+        />
+      )}
+      {!collapsed && (
+        <div style={{ padding: '4px 10px' }}>
+          {/* Fallback for expanded threads whose line is no longer in the diff. */}
+          {fileThreads
+            .filter((t) => expandedThread === t.id && !threadWidgetKey(file, t))
+            .map((t) => (
+              <ThreadBox key={t.id} t={t} onChanged={onThreadsChanged} canAsk={canAsk} />
+            ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -577,7 +647,13 @@ export function Review({
   const [pickerOpen, setPickerOpen] = useState(false);
   const [submitErr, setSubmitErr] = useState<string | null>(null);
   const [submitBusy, setSubmitBusy] = useState(false);
+  const [viewsBusy, setViewsBusy] = useState(false);
+  const [viewsErr, setViewsErr] = useState<string | null>(null);
   const [detached, setDetached] = useState(false);
+  // Session-only collapse overrides, keyed by file path. Collapse is derived
+  // from the viewed marker (persisted, GitHub-style) plus this override;
+  // overrides reset on reload and on worktree switch.
+  const [collapsedOverrides, setCollapsedOverrides] = useState<Record<string, boolean>>({});
 
   // attach worktree id for composer (avoids prop drilling)
   useEffect(() => {
@@ -600,9 +676,37 @@ export function Review({
     ]);
   }, [worktreeId]);
 
+  // Review-progress: mark/unmark a file as viewed, then refresh the diff so
+  // the merged view state comes back. A file that changed after being marked
+  // reads as unviewed again (new updates reopen it).
+  const toggleViewed = useCallback(
+    async (f: DiffFile) => {
+      setViewsBusy(true);
+      setViewsErr(null);
+      try {
+        await api.setFileViewed(worktreeId, f.path, !f.viewed);
+        await reload();
+      } catch (e) {
+        setViewsErr(e instanceof ApiError ? e.message : String(e));
+      } finally {
+        setViewsBusy(false);
+      }
+    },
+    [worktreeId, reload],
+  );
+
   useEffect(() => {
     reload();
   }, [reload]);
+
+  // Reset session-only collapse overrides when switching worktrees.
+  useEffect(() => {
+    setCollapsedOverrides({});
+  }, [worktreeId]);
+
+  const setCollapsed = useCallback((path: string, collapsed: boolean) => {
+    setCollapsedOverrides((prev) => ({ ...prev, [path]: collapsed }));
+  }, []);
 
   // live updates
   useEffect(() => {
@@ -657,6 +761,7 @@ export function Review({
   const draftCount = threads.filter((t) => t.state === 'draft' && !t.resolved).length;
   const needsReviewCount = threads.filter((t) => t.needsReview).length;
   const submittedUnresolved = threads.filter((t) => t.state === 'submitted' && !t.resolved).length;
+  const viewedCount = diff?.files.filter((f) => f.viewed).length ?? 0;
   const canSubmit = contractEnabled && !!worktree?.sessionId && worktree.linkVerified && draftCount > 0 && needsReviewCount === 0;
   const canAsk = contractEnabled && !!worktree?.sessionId && worktree.linkVerified;
 
@@ -722,18 +827,38 @@ export function Review({
 
         <hr style={{ border: 'none', borderTop: '1px solid var(--border-soft)', margin: '12px 0' }} />
 
-        <div className="faint" style={{ fontSize: 11, marginBottom: 6 }}>FILES ({diff?.files.length ?? 0})</div>
+        <div className="faint" style={{ fontSize: 11, marginBottom: 6 }}>
+          FILES ({diff?.files.length ?? 0}) · {viewedCount} viewed
+        </div>
+        {viewsErr && <div className="error-text" style={{ fontSize: 11, marginBottom: 4 }}>{viewsErr}</div>}
         {diff?.files.map((f) => (
           <div
             key={f.path}
-            className="file-list-item"
-            onClick={() => document.getElementById(`file-${f.path}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+            className={`file-list-item${f.viewed ? ' viewed' : ''}`}
+            onClick={() => {
+              setCollapsed(f.path, false); // expand so the scroll target is visible
+              document.getElementById(`file-${f.path}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }}
           >
-            <span>
+            <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <button
+                className="view-toggle"
+                title={f.viewed ? 'Mark as not viewed' : 'Mark as viewed (reopens on new updates)'}
+                disabled={viewsBusy}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void toggleViewed(f);
+                }}
+              >
+                {f.viewed ? '✓' : '○'}
+              </button>
               <span className={`status ${statusClass(f)}`}>{fileHeader(f).slice(0, 1)}</span>{' '}
-              <span>{f.path}</span>
+              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.path}</span>
             </span>
-            {fileThreadsOf(f).length > 0 && <span className="count">{fileThreadsOf(f).length}💬</span>}
+            <span style={{ display: 'flex', gap: 6, alignItems: 'center', flex: 'none' }}>
+              {f.updatedSinceViewed && <span className="badge warn" title="New updates since you marked it viewed">updated</span>}
+              {fileThreadsOf(f).length > 0 && <span className="count">{fileThreadsOf(f).length}💬</span>}
+            </span>
           </div>
         ))}
         {diff === null && <div className="faint" style={{ fontSize: 12 }}>No diff. Select a base ref.</div>}
@@ -790,7 +915,17 @@ export function Review({
           <div className="empty">Working tree matches the merge base — no changes.</div>
         ) : (
           diff.files.map((f) => (
-            <DiffBlock key={f.path} file={f} threads={threads} onThreadsChanged={reload} canAsk={canAsk} />
+            <DiffBlock
+              key={f.path}
+              file={f}
+              threads={threads}
+              onThreadsChanged={reload}
+              canAsk={canAsk}
+              onToggleViewed={toggleViewed}
+              viewsBusy={viewsBusy}
+              collapsed={collapsedOverrides[f.path] ?? !!f.viewed}
+              onSetCollapsed={setCollapsed}
+            />
           ))
         )}
 

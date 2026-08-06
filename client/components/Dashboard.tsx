@@ -48,6 +48,11 @@ function WorktreeCard({ wt, onOpen }: { wt: WorktreeState; onOpen: (id: string) 
         {wt.changedFiles > 0 && (
           <span className="badge info">{wt.changedFiles} files · +{wt.addedLines}/−{wt.deletedLines}</span>
         )}
+        {wt.changedFiles > 0 && (
+          <span className={`badge ${wt.unviewedFiles > 0 ? 'warn' : 'ok'}`}>
+            {wt.viewedFiles}/{wt.changedFiles} viewed{wt.unviewedFiles > 0 ? ` · ${wt.unviewedFiles} new` : ''}
+          </span>
+        )}
         {wt.diffHash === null && wt.base && <span className="badge warn">diff pending</span>}
       </div>
       <div className="row">

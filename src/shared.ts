@@ -49,6 +49,8 @@ export interface WorktreeState {
   dirtyUntracked: number;
   binaryFiles: number;
   changedFiles: number;
+  viewedFiles: number;
+  unviewedFiles: number;
   addedLines: number;
   deletedLines: number;
   diffHash: string | null;
@@ -130,6 +132,12 @@ export interface DiffFile {
   oldLines: number;
   newLines: number;
   hunks: DiffHunk[];
+  // Review-progress view state, filled by the server from the worktree's
+  // file_views store (absent in stored snapshots). `viewed` is true only
+  // while the file's diff content is unchanged since it was marked; new
+  // updates reopen the file.
+  viewed?: boolean;
+  updatedSinceViewed?: boolean;
 }
 
 export interface DiffSnapshot {

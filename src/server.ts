@@ -20,6 +20,7 @@ import {
 } from './worktrees';
 import { createSecurityContext, requireCsrf, validBaseRef, containedPath } from './security';
 import { resolveThreadSelection } from './diff';
+import { applyFileViews, fileViewState } from './views';
 import { Logger, now, shortId, sha256Hex } from './util';
 import { git } from './git';
 import type {
@@ -444,6 +445,13 @@ export class ReviewServer {
         }
       }
     }
+    const views = this.store.getFileViews(id);
+    let viewedFiles = 0;
+    let unviewedFiles = 0;
+    for (const f of diff?.files ?? []) {
+      if (fileViewState(views.get(f.path), f.fileHash).viewed) viewedFiles++;
+      else unviewedFiles++;
+    }
 
     const head = rt.status?.head ?? row.detached_commit ?? null;
 
@@ -469,6 +477,8 @@ export class ReviewServer {
       dirtyUntracked: rt.status?.untracked ?? 0,
       binaryFiles: rt.status?.binary ?? 0,
       changedFiles: diff?.files.length ?? 0,
+      viewedFiles,
+      unviewedFiles,
       addedLines,
       deletedLines,
       diffHash: diff?.diffHash ?? null,
@@ -591,6 +601,7 @@ export class ReviewServer {
       if (method === 'POST' && rest === '/unlink') return this.postUnlink(req, id);
       if (method === 'POST' && rest === '/confirm-path') return this.postConfirmPath(req, id);
       if (method === 'POST' && rest === '/threads') return this.postThread(req, id);
+      if (method === 'POST' && rest === '/file-views') return this.postFileViews(req, id);
       if (method === 'POST' && rest === '/ask') return this.postAsk(req, id, null);
       if (method === 'POST' && rest === '/submit') return this.postSubmit(req, id);
     }
@@ -681,7 +692,13 @@ export class ReviewServer {
     if (!rt) return this.json({ error: 'Worktree not found' }, 404);
     const diff = rt.coordinator.diff;
     if (!diff) return this.json({ error: 'No diff computed yet (select a base)' }, 409);
-    return this.json(diff);
+    // Send a copy with review-progress view state filled in; never mutate
+    // the coordinator's live snapshot.
+    const files = applyFileViews(
+      diff.files.map((f) => ({ ...f })),
+      this.store.getFileViews(id),
+    );
+    return this.json({ ...diff, files });
   }
 
   private async getThreads(id: string): Promise<Response> {
@@ -914,6 +931,32 @@ export class ReviewServer {
     this.store.addThreadMessage(id, 'user', text);
     this.publishState();
     return this.json(this.store.getThread(id));
+  }
+
+  // Mark/unmark a single diff file as viewed. The stored value is the file's
+  // current diff content hash; new updates change it and reopen the file.
+  private async postFileViews(req: Request, id: string): Promise<Response> {
+    const csrf = requireCsrf(this.security, req);
+    if (!csrf.ok) return this.json({ error: csrf.reason }, 403);
+    const rt = this.requireWt(id);
+    if (!rt) return this.json({ error: 'Worktree not found' }, 404);
+    const body = (await req.json().catch(() => null)) as { file?: unknown; viewed?: unknown } | null;
+    const file = typeof body?.file === 'string' ? body.file : '';
+    if (!file) return this.json({ error: 'file required' }, 400);
+    const viewed = body?.viewed === true;
+    const views = this.store.getFileViews(id);
+    if (viewed) {
+      const diff = rt.coordinator.diff;
+      if (!diff) return this.json({ error: 'No diff computed yet (select a base)' }, 409);
+      const df = diff.files.find((f) => f.path === file);
+      if (!df) return this.json({ error: 'File not in current diff' }, 400);
+      views.set(file, df.fileHash);
+    } else {
+      views.delete(file);
+    }
+    this.store.setFileViews(id, views);
+    this.publishState();
+    return this.json({ ok: true, viewed });
   }
 
   private async postResolve(req: Request, id: string): Promise<Response> {

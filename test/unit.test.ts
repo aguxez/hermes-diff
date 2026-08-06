@@ -12,6 +12,7 @@ import { sessionWorkspaceMatches } from '../src/hermes/contract';
 import { findMarkerInMessages, findHermesReplyAfter } from '../src/flows';
 import { validBaseRef } from '../src/security';
 import { openDb, Store } from '../src/db';
+import { fileViewState, applyFileViews } from '../src/views';
 import { WorktreeCoordinator } from '../src/coordinator';
 import { Logger } from '../src/util';
 import { git } from '../src/git';
@@ -519,5 +520,93 @@ describe('multi-line thread persistence and re-anchoring', () => {
     expect(after.needsReview).toBe(false);
     expect(after.currentLine).toBe(l1.newLine!);
     expect(after.endLine).toBe(l2.newLine!);
+  });
+});
+
+describe('file view progress', () => {
+  let dir: string;
+  let wt: string;
+  let store: Store;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'hr-view-'));
+    wt = join(dir, 'wt');
+    mkdirSync(join(wt, 'src'), { recursive: true });
+    await fixtureGit(['init', '-q', '-b', 'main'], wt);
+    await fixtureGit(['config', 'user.email', 't@t'], wt);
+    await fixtureGit(['config', 'user.name', 't'], wt);
+    writeFileSync(join(wt, 'src', 'a.ts'), 'export const A = 1;\n');
+    await fixtureGit(['add', '-A'], wt);
+    await fixtureGit(['commit', '-qm', 'init'], wt);
+    writeFileSync(join(wt, 'src', 'a.ts'), 'export const A = 1;\nexport const B = 2;\n');
+    store = new Store(openDb(join(dir, 'review.db')));
+    const repoId = store.upsertRepo(join(wt, '.git'), wt);
+    store.upsertWorktree({
+      id: 'wt-view',
+      repo_id: repoId,
+      git_dir: join(wt, '.git'),
+      current_path: wt,
+      branch: 'main',
+      detached_commit: null,
+      base_ref: 'main',
+      linked_session_id: null,
+      session_title: null,
+      link_verified: 0,
+      link_mode: 'api',
+      path_confirmed: 1,
+    });
+  });
+
+  afterAll(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('fileViewState: viewed only while the diff hash is unchanged', () => {
+    expect(fileViewState('h1', 'h1')).toEqual({ viewed: true, updatedSinceViewed: false });
+    expect(fileViewState('h1', 'h2')).toEqual({ viewed: false, updatedSinceViewed: true });
+    expect(fileViewState(undefined, 'h1')).toEqual({ viewed: false, updatedSinceViewed: false });
+  });
+
+  test('new updates reopen a viewed file; unmarking restores unviewed', async () => {
+    const head = (await git(['rev-parse', 'HEAD'], { cwd: wt }, logger)).stdout.trim();
+    const { snapshot } = await computeDiff(wt, 'main', head, logger);
+    const file = snapshot.files.find((f) => f.path === 'src/a.ts')!;
+
+    // mark viewed at the current hash
+    const views = store.getFileViews('wt-view');
+    views.set('src/a.ts', file.fileHash);
+    store.setFileViews('wt-view', views);
+
+    let files = applyFileViews(
+      snapshot.files.map((f) => ({ ...f })),
+      store.getFileViews('wt-view'),
+    );
+    const seen = files.find((f) => f.path === 'src/a.ts')!;
+    expect(seen.viewed).toBe(true);
+    expect(seen.updatedSinceViewed).toBe(false);
+
+    // new updates: the file's diff hash changes and it reopens
+    writeFileSync(join(wt, 'src', 'a.ts'), 'export const A = 1;\nexport const B = 2;\nexport const C = 3;\n');
+    const { snapshot: snap2 } = await computeDiff(wt, 'main', head, logger);
+    files = applyFileViews(
+      snap2.files.map((f) => ({ ...f })),
+      store.getFileViews('wt-view'),
+    );
+    const reopened = files.find((f) => f.path === 'src/a.ts')!;
+    expect(reopened.viewed).toBe(false);
+    expect(reopened.updatedSinceViewed).toBe(true);
+    expect(reopened.fileHash).not.toBe(file.fileHash);
+
+    // unmark: the stored hash is dropped entirely
+    const v2 = store.getFileViews('wt-view');
+    v2.delete('src/a.ts');
+    store.setFileViews('wt-view', v2);
+    files = applyFileViews(
+      snap2.files.map((f) => ({ ...f })),
+      store.getFileViews('wt-view'),
+    );
+    const unmarked = files.find((f) => f.path === 'src/a.ts')!;
+    expect(unmarked.viewed).toBe(false);
+    expect(unmarked.updatedSinceViewed).toBe(false);
   });
 });
