@@ -4,13 +4,25 @@ import type { DashboardState } from '../src/shared';
 import { SetupPanel } from './components/SetupPanel';
 import { Dashboard } from './components/Dashboard';
 import { Review } from './components/Review';
+import { parseReviewRoute, reviewSearch } from './review-navigation';
 
 type View = { kind: 'dashboard' } | { kind: 'review'; worktreeId: string };
 
+function viewFromLocation(): View {
+  const route = parseReviewRoute(window.location.search);
+  return route ? { kind: 'review', worktreeId: route.worktreeId } : { kind: 'dashboard' };
+}
+
 export function App() {
   const [state, setState] = useState<DashboardState | null>(null);
-  const [view, setView] = useState<View>({ kind: 'dashboard' });
+  const [view, setView] = useState<View>(viewFromLocation);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onPopState = () => setView(viewFromLocation());
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -52,8 +64,16 @@ export function App() {
     return () => document.removeEventListener('visibilitychange', onVis);
   }, []);
 
-  const openReview = useCallback((worktreeId: string) => setView({ kind: 'review', worktreeId }), []);
-  const back = useCallback(() => setView({ kind: 'dashboard' }), []);
+  const openReview = useCallback((worktreeId: string) => {
+    const search = reviewSearch(window.location.search, worktreeId, null);
+    window.history.pushState(null, '', `${window.location.pathname}${search}`);
+    setView({ kind: 'review', worktreeId });
+  }, []);
+  const back = useCallback(() => {
+    const search = reviewSearch(window.location.search, null, null);
+    window.history.pushState(null, '', `${window.location.pathname}${search}`);
+    setView({ kind: 'dashboard' });
+  }, []);
 
   if (loadError) {
     return (

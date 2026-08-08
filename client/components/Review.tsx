@@ -19,6 +19,15 @@ import {
   type Anchor,
   type RangeSelection,
 } from '../diff-utils';
+import {
+  activeReviewFile,
+  captureReviewScroll,
+  parseReviewRoute,
+  restoreReviewScroll,
+  reviewSearch,
+  reviewScrollStorageKey,
+  type ReviewScrollPosition,
+} from '../review-navigation';
 import { SessionPicker } from './SessionPicker';
 
 interface ComposerState {
@@ -38,6 +47,25 @@ function statusClass(f: DiffFile): string {
     case 'renamed': return 'status-r';
     case 'untracked': return 'status-u';
     default: return 'status-m';
+  }
+}
+
+const REVIEW_HEADER_BOTTOM = 45;
+
+function routeFileForWorktree(worktreeId: string): string | null {
+  const route = parseReviewRoute(window.location.search);
+  return route?.worktreeId === worktreeId ? route.filePath : null;
+}
+
+function readReviewScroll(worktreeId: string): ReviewScrollPosition | null {
+  try {
+    const raw = window.sessionStorage.getItem(reviewScrollStorageKey(worktreeId));
+    if (!raw) return null;
+    const value = JSON.parse(raw) as Partial<ReviewScrollPosition>;
+    if (typeof value.filePath !== 'string' || typeof value.offset !== 'number' || !Number.isFinite(value.offset)) return null;
+    return { filePath: value.filePath, offset: value.offset };
+  } catch {
+    return null;
   }
 }
 
@@ -567,7 +595,7 @@ function DiffBlock({
 
   if (file.binary || file.oversized) {
     return (
-      <div className="diff-file-block">
+      <div className="diff-file-block" id={`file-${file.path}`} data-file-path={file.path}>
         <div className="diff-file-head" onClick={() => onSetCollapsed(file.path, !collapsed)}>
           <CollapseToggle collapsed={collapsed} onToggle={() => onSetCollapsed(file.path, !collapsed)} />
           <span className={`status ${statusClass(file)}`}>{file.status.toUpperCase().slice(0, 1)}</span>
@@ -585,7 +613,7 @@ function DiffBlock({
   }
 
   return (
-    <div className="diff-file-block" id={`file-${file.path}`}>
+    <div className="diff-file-block" id={`file-${file.path}`} data-file-path={file.path}>
       <div className="diff-file-head" onClick={() => onSetCollapsed(file.path, !collapsed)}>
         <CollapseToggle collapsed={collapsed} onToggle={() => onSetCollapsed(file.path, !collapsed)} />
         <span className={`status ${statusClass(file)}`}>{fileHeader(file).slice(0, 1)}</span>
@@ -654,12 +682,98 @@ export function Review({
   // from the viewed marker (persisted, GitHub-style) plus this override;
   // overrides reset on reload and on worktree switch.
   const [collapsedOverrides, setCollapsedOverrides] = useState<Record<string, boolean>>({});
+  const [routeFilePath, setRouteFilePath] = useState<string | null>(() => routeFileForWorktree(worktreeId));
+  const scrollRestoreRef = useRef<ReviewScrollPosition | null>(null);
+  const previousDiffRef = useRef<DiffSnapshot | null>(null);
+  const previousRouteFileRef = useRef(routeFilePath);
 
   // attach worktree id for composer (avoids prop drilling)
   useEffect(() => {
     (window as unknown as { __wtId: string }).__wtId = worktreeId;
     setBase(worktree?.base ?? '');
   }, [worktreeId, worktree?.base]);
+
+  // Keep the current file and offset in the URL/session. The URL lets browser
+  // refresh and back/forward navigation return to the same review location.
+  useEffect(() => {
+    const routeFilePath = routeFileForWorktree(worktreeId);
+    setRouteFilePath(routeFilePath);
+    scrollRestoreRef.current = readReviewScroll(worktreeId);
+    previousDiffRef.current = null;
+    previousRouteFileRef.current = routeFilePath;
+  }, [worktreeId]);
+
+  useEffect(() => {
+    const savePosition = () => {
+      const blocks = Array.from(document.querySelectorAll<HTMLElement>('.diff-file-block[data-file-path]'));
+      const files = blocks.map((block) => ({
+        path: block.dataset.filePath ?? '',
+        top: block.getBoundingClientRect().top,
+      })).filter((file) => file.path);
+      const filePath = activeReviewFile(files, REVIEW_HEADER_BOTTOM);
+      if (!filePath) return;
+      const block = blocks.find((candidate) => candidate.dataset.filePath === filePath);
+      if (!block) return;
+      const fileTop = block.getBoundingClientRect().top + window.scrollY;
+      const position = captureReviewScroll(filePath, fileTop, window.scrollY);
+      scrollRestoreRef.current = position;
+      try {
+        window.sessionStorage.setItem(reviewScrollStorageKey(worktreeId), JSON.stringify(position));
+      } catch {
+        /* session storage can be unavailable in private browsing */
+      }
+
+      const route = parseReviewRoute(window.location.search);
+      if (route?.worktreeId === worktreeId && route.filePath !== filePath) {
+        const search = reviewSearch(window.location.search, worktreeId, filePath);
+        window.history.replaceState(null, '', `${window.location.pathname}${search}`);
+      }
+    };
+    window.addEventListener('scroll', savePosition, { passive: true });
+    return () => window.removeEventListener('scroll', savePosition);
+  }, [worktreeId]);
+
+  // A diff refresh can change the height of files above the viewport. Restore
+  // the saved offset relative to the current file after React renders it.
+  useEffect(() => {
+    if (!diff) return;
+    const diffChanged = previousDiffRef.current !== diff;
+    const routeChanged = previousRouteFileRef.current !== routeFilePath;
+    previousDiffRef.current = diff;
+    previousRouteFileRef.current = routeFilePath;
+    if (!diffChanged && !routeChanged) return;
+
+    const frame = window.requestAnimationFrame(() => {
+      if (routeChanged) {
+        if (!routeFilePath) {
+          window.scrollTo({ top: 0, behavior: 'auto' });
+          return;
+        }
+        document.getElementById(`file-${routeFilePath}`)?.scrollIntoView({ behavior: 'auto', block: 'start' });
+        return;
+      }
+
+      const saved = scrollRestoreRef.current;
+      const targetPath = saved?.filePath ?? routeFilePath;
+      const block = targetPath ? document.getElementById(`file-${targetPath}`) : null;
+      if (saved && saved.filePath === targetPath && block) {
+        const fileTop = block.getBoundingClientRect().top + window.scrollY;
+        window.scrollTo({ top: restoreReviewScroll(saved, fileTop), behavior: 'auto' });
+      } else if (block) {
+        block.scrollIntoView({ behavior: 'auto', block: 'start' });
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [diff, routeFilePath]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      const route = parseReviewRoute(window.location.search);
+      if (route?.worktreeId === worktreeId) setRouteFilePath(route.filePath);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [worktreeId]);
 
   // branch suggestions for the base picker
   useEffect(() => {
@@ -707,6 +821,12 @@ export function Review({
   const setCollapsed = useCallback((path: string, collapsed: boolean) => {
     setCollapsedOverrides((prev) => ({ ...prev, [path]: collapsed }));
   }, []);
+
+  const navigateToFile = useCallback((path: string) => {
+    const search = reviewSearch(window.location.search, worktreeId, path);
+    window.history.pushState(null, '', `${window.location.pathname}${search}`);
+    setRouteFilePath(path);
+  }, [worktreeId]);
 
   // live updates
   useEffect(() => {
@@ -837,7 +957,7 @@ export function Review({
             className={`file-list-item${f.viewed ? ' viewed' : ''}`}
             onClick={() => {
               setCollapsed(f.path, false); // expand so the scroll target is visible
-              document.getElementById(`file-${f.path}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              navigateToFile(f.path);
             }}
           >
             <span style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>

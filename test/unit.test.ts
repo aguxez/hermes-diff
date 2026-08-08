@@ -17,8 +17,38 @@ import { WorktreeCoordinator } from '../src/coordinator';
 import { Logger } from '../src/util';
 import { git } from '../src/git';
 import type { ReviewThread, DiffLine } from '../src/shared';
+import {
+  parseReviewRoute,
+  reviewSearch,
+  activeReviewFile,
+  captureReviewScroll,
+  restoreReviewScroll,
+} from '../client/review-navigation';
 
 const logger = new Logger(false);
+
+describe('review navigation', () => {
+  test('parses and updates the review route without losing other query parameters', () => {
+    expect(parseReviewRoute('?tab=reviews&review=wt-1&file=src%2Fa.ts')).toEqual({
+      worktreeId: 'wt-1',
+      filePath: 'src/a.ts',
+    });
+    expect(reviewSearch('?tab=reviews', 'wt-1', 'src/a.ts')).toBe('?tab=reviews&review=wt-1&file=src%2Fa.ts');
+    expect(reviewSearch('?tab=reviews&review=wt-1&file=old.ts', 'wt-1', null)).toBe('?tab=reviews&review=wt-1');
+  });
+
+  test('tracks the visible file and restores its position after a refresh', () => {
+    expect(activeReviewFile([
+      { path: 'a.ts', top: -120 },
+      { path: 'b.ts', top: 20 },
+      { path: 'c.ts', top: 600 },
+    ], 45)).toBe('b.ts');
+
+    const saved = captureReviewScroll('a.ts', 980, 1200);
+    expect(saved).toEqual({ filePath: 'a.ts', offset: 220 });
+    expect(restoreReviewScroll(saved, 1040)).toBe(1260);
+  });
+});
 
 describe('worktree list parsing', () => {
   test('parses main + linked + detached + locked', () => {
