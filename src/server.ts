@@ -7,7 +7,7 @@ import { join, extname, normalize } from 'node:path';
 import { Store } from './db';
 import { HermesClient, HermesHttpError } from './hermes/client';
 import { runContractGate, sessionWorkspaceMatches } from './hermes/contract';
-import { WorktreeCoordinator, AdminWatcher } from './coordinator';
+import { WorktreeCoordinator, AdminWatcher, statusSignature } from './coordinator';
 import { askClarification, submitReview, retryOperation, FlowError } from './flows';
 import {
   resolveRepo,
@@ -35,9 +35,8 @@ import type {
 } from './shared';
 import { APP_VERSION, APP_NAME } from './config';
 
-const RESCAN_INTERVAL_MS = 60_000;
-const WORKTREE_POLL_MS = 8_000;
-const WATCH_IGNORE_DIRS = ['.git', 'node_modules', 'target', '.venv', '__pycache__', '.next', 'dist', 'build'];
+const RESCAN_INTERVAL_MS = 5 * 60_000;
+const WORKTREE_POLL_MS = 30_000;
 
 export interface ServerDeps {
   store: Store;
@@ -124,13 +123,13 @@ export class ReviewServer {
     void this.runContractGate();
 
     if (this.repoValid) {
-      await this.rescanWorktrees();
+      await this.rescanWorktrees(true);
       this.startAdminWatcher();
       this.rescanTimer = setInterval(() => void this.rescanWorktrees(), RESCAN_INTERVAL_MS);
       this.rescanTimer.unref?.();
       // Deterministic add/remove/move detection: the admin-dir FSEvents
-      // watcher can lag several seconds; a cheap worktree-list poll catches
-      // changes quickly. One `git worktree list` subprocess per tick.
+      // watcher can lag, so a low-frequency worktree-list poll catches
+      // changes without waking the process every few seconds.
       await this.pollWorktreeList(); // seed the baseline now
       this.pollTimer = setInterval(() => void this.pollWorktreeList(), WORKTREE_POLL_MS);
       this.pollTimer.unref?.();
@@ -224,17 +223,17 @@ export class ReviewServer {
 
   // ---- worktree discovery -----------------------------------------------------
   private rescanning = false;
-  private async rescanWorktrees() {
+  private async rescanWorktrees(force = false) {
     if (this.rescanning) return;
     this.rescanning = true;
     try {
-      await this.rescanWorktreesInner();
+      await this.rescanWorktreesInner(force);
     } finally {
       this.rescanning = false;
     }
   }
 
-  private async rescanWorktreesInner() {
+  private async rescanWorktreesInner(force: boolean) {
     if (!this.repoValid || !this.repoPath || this.repoId === null) return;
     let entries: WorktreeEntry[];
     try {
@@ -244,11 +243,16 @@ export class ReviewServer {
       return;
     }
     const seen = new Set<string>();
+    let stateChanged = false;
     for (const entry of entries) {
       const identity = await resolveIdentity(entry.path, this.logger);
       if (!identity) continue;
       seen.add(identity.id);
       const wt = this.store.getWorktree(identity.id);
+      const existingRt = this.rts.get(identity.id);
+      const previousEntry = existingRt?.entry ?? null;
+      const previousStatus = existingRt?.status ?? null;
+      const previousBaseInfo = existingRt?.baseInfo ?? null;
       const isNew = !wt;
       const knownPath = wt?.current_path ?? null;
       const moved = knownPath !== null && knownPath !== entry.path && worktreeExists(knownPath) === false;
@@ -273,6 +277,14 @@ export class ReviewServer {
         }
       } catch (e) {
         this.logger.warn(`status scan failed for ${entry.path}: ${String(e)}`);
+      }
+
+      const statusChanged = statusSignature(previousStatus) !== statusSignature(status);
+      const baseChanged = JSON.stringify(previousBaseInfo) !== JSON.stringify(baseInfo);
+      const entryChanged = JSON.stringify(previousEntry) !== JSON.stringify(entry);
+      const shouldRefresh = force || isNew || !existingRt || pathChanged || statusChanged || baseChanged || entryChanged;
+      if (isNew || !existingRt || pathChanged || statusChanged || baseChanged || entryChanged) {
+        stateChanged = true;
       }
 
       const row = this.store.upsertWorktree({
@@ -312,7 +324,7 @@ export class ReviewServer {
         rt.baseInfo = baseInfo;
         rt.coordinator.path = entry.path;
         rt.coordinator.status = status;
-        if (needsConfirm) {
+        if (needsConfirm && !rt.coordinator.errors.includes('Worktree path moved; confirm the new path')) {
           rt.coordinator.pushError('Worktree path moved; confirm the new path');
         }
       }
@@ -328,20 +340,24 @@ export class ReviewServer {
       }
 
       rt.coordinator.startWatcher();
-      rt.coordinator.requestRefresh();
+      if (shouldRefresh) rt.coordinator.requestRefresh();
     }
 
     // Removed worktrees stay in history but become unavailable.
     for (const [id, rt] of this.rts) {
       if (!seen.has(id)) {
+        const wasPresent = rt.entry !== null || rt.status !== null || rt.baseInfo !== null;
         rt.coordinator.stopWatcher();
         rt.entry = null;
         rt.status = null;
         rt.baseInfo = null;
-        rt.coordinator.pushError('Worktree no longer present');
+        if (wasPresent) {
+          stateChanged = true;
+          rt.coordinator.pushError('Worktree no longer present');
+        }
       }
     }
-    this.publishState();
+    if (stateChanged) this.publishState();
   }
 
   private async defaultBranch(worktreePath: string): Promise<string | null> {
@@ -627,7 +643,7 @@ export class ReviewServer {
     if (method === 'POST' && path === '/api/refresh') {
       const csrf = requireCsrf(this.security, req);
       if (!csrf.ok) return this.json({ error: csrf.reason }, 403);
-      void this.rescanWorktrees();
+      void this.rescanWorktrees(true);
       return this.json({ ok: true });
     }
 

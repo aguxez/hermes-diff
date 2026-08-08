@@ -145,7 +145,7 @@ instructions.
   per worktree, stale results replaced, results discarded and recomputed once
   if files change during calculation.
 - Worktree add/remove/move detected via the git worktree admin area watcher
-  plus a cheap 8 s `git worktree list` poll; slow full rescan every 60 s.
+  plus a low-frequency 30 s `git worktree list` poll; a slow recovery rescan runs every 5 min.
 - Refreshes on startup, manual refresh, window focus, and after a completed
   Hermes turn. No remotes are ever fetched.
 

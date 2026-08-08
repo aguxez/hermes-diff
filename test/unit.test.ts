@@ -13,10 +13,11 @@ import { findMarkerInMessages, findHermesReplyAfter } from '../src/flows';
 import { validBaseRef } from '../src/security';
 import { openDb, Store } from '../src/db';
 import { fileViewState, applyFileViews } from '../src/views';
-import { WorktreeCoordinator } from '../src/coordinator';
+import { WorktreeCoordinator, shouldIgnoreWatchPath, statusSignature } from '../src/coordinator';
 import { Logger } from '../src/util';
 import { git } from '../src/git';
 import type { ReviewThread, DiffLine } from '../src/shared';
+import type { StatusScan } from '../src/worktrees';
 import {
   parseReviewRoute,
   reviewSearch,
@@ -47,6 +48,36 @@ describe('review navigation', () => {
     const saved = captureReviewScroll('a.ts', 980, 1200);
     expect(saved).toEqual({ filePath: 'a.ts', offset: 220 });
     expect(restoreReviewScroll(saved, 1040)).toBe(1260);
+  });
+});
+
+describe('watcher and status refresh filters', () => {
+  test('ignores repository trees that cannot affect the review diff', () => {
+    expect(shouldIgnoreWatchPath('.git/index')).toBe(true);
+    expect(shouldIgnoreWatchPath('node_modules/package/index.js')).toBe(true);
+    expect(shouldIgnoreWatchPath('src/.venv/lib/site.py')).toBe(true);
+    expect(shouldIgnoreWatchPath('dist/chunk.js')).toBe(true);
+    expect(shouldIgnoreWatchPath('src/app.ts')).toBe(false);
+    expect(shouldIgnoreWatchPath(null)).toBe(false);
+  });
+
+  test('changes the status signature only when status data changes', () => {
+    const base: StatusScan = {
+      head: 'abc',
+      branch: 'main',
+      detached: false,
+      ahead: 0,
+      behind: 0,
+      staged: 0,
+      unstaged: 1,
+      untracked: 0,
+      binary: 0,
+      changedFiles: ['src/app.ts'],
+      renames: [],
+      untrackedFiles: [],
+    };
+    expect(statusSignature(base)).toBe(statusSignature({ ...base }));
+    expect(statusSignature(base)).not.toBe(statusSignature({ ...base, unstaged: 0 }));
   });
 });
 

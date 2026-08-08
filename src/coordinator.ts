@@ -6,7 +6,7 @@ import { watch, FSWatcher } from 'node:fs';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { Store } from './db';
-import { computeDiff, statusFingerprint, ComputedDiff } from './diff';
+import { computeDiff, ComputedDiff } from './diff';
 import { scanStatus, StatusScan } from './worktrees';
 import { Logger, debounce, now } from './util';
 import type { DiffSnapshot, ReviewThread, BridgeState } from './shared';
@@ -23,6 +23,42 @@ export interface CoordinatorOptions {
 }
 
 const MAX_RECOMPUTE_PASSES = 2;
+const WATCH_IGNORE_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'target',
+  '.venv',
+  '__pycache__',
+  '.next',
+  'dist',
+  'build',
+]);
+
+export function shouldIgnoreWatchPath(filename: string | Buffer | null): boolean {
+  if (filename === null) return false;
+  return filename
+    .toString()
+    .split(/[\\/]/)
+    .some((part) => WATCH_IGNORE_DIRS.has(part));
+}
+
+export function statusSignature(status: StatusScan | null): string | null {
+  if (!status) return null;
+  return JSON.stringify({
+    head: status.head,
+    branch: status.branch,
+    detached: status.detached,
+    ahead: status.ahead,
+    behind: status.behind,
+    staged: status.staged,
+    unstaged: status.unstaged,
+    untracked: status.untracked,
+    binary: status.binary,
+    changedFiles: status.changedFiles,
+    renames: status.renames,
+    untrackedFiles: status.untrackedFiles,
+  });
+}
 
 export class WorktreeCoordinator {
   readonly id: string;
@@ -37,6 +73,8 @@ export class WorktreeCoordinator {
   watcher: FSWatcher | null = null;
   private scheduleTimer: ReturnType<typeof setTimeout> | null = null;
   private scheduleDebounced: () => void;
+  private watcherPath: string | null = null;
+  private watcherRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     id: string,
@@ -75,18 +113,25 @@ export class WorktreeCoordinator {
 
   // ---- watcher ------------------------------------------------------------
   startWatcher() {
+    if (this.watcher && this.watcherPath === this.path) return;
     this.stopWatcher();
     try {
       this.watcher = watch(this.path, { recursive: true }, (_event, filename) => {
-        // Ignore our own bookkeeping noise and the .git dir itself (the
-        // worktree's .git is a file or a dir we never write to).
-        if (typeof filename === 'string' && filename.includes('.git')) return;
+        if (shouldIgnoreWatchPath(filename)) return;
         this.requestRefresh();
       });
+      this.watcherPath = this.path;
       this.watcher.on('error', (e) => {
         this.pushError(`watcher error: ${String(e)}`);
-        // Retry once after a short delay.
-        setTimeout(() => this.startWatcher(), 3000);
+        this.watcher = null;
+        this.watcherPath = null;
+        if (!this.watcherRetryTimer) {
+          // Retry once after a short delay.
+          this.watcherRetryTimer = setTimeout(() => {
+            this.watcherRetryTimer = null;
+            this.startWatcher();
+          }, 3000);
+        }
       });
     } catch (e) {
       this.pushError(`cannot watch ${this.path}: ${String(e)}`);
@@ -94,6 +139,10 @@ export class WorktreeCoordinator {
   }
 
   stopWatcher() {
+    if (this.watcherRetryTimer) {
+      clearTimeout(this.watcherRetryTimer);
+      this.watcherRetryTimer = null;
+    }
     if (this.watcher) {
       try {
         this.watcher.close();
@@ -102,6 +151,7 @@ export class WorktreeCoordinator {
       }
       this.watcher = null;
     }
+    this.watcherPath = null;
   }
 
   requestRefresh() {
@@ -121,25 +171,27 @@ export class WorktreeCoordinator {
     try {
       let pass = 0;
       let last: ComputedDiff | null = null;
-      let fingerprintBefore = '';
       while (pass < MAX_RECOMPUTE_PASSES) {
         this.recomputeRequested = false;
+        let statusBefore: StatusScan;
         try {
-          fingerprintBefore = await statusFingerprint(this.path, this.opts.logger);
+          statusBefore = await scanStatus(this.path, this.opts.logger);
         } catch (e) {
-          this.pushError(`status fingerprint failed: ${String(e)}`);
+          this.pushError(`status scan failed: ${String(e)}`);
           return;
         }
+        this.status = statusBefore;
         last = await this.computeSnapshot();
         if (!this.recomputeRequested) {
           // Files changed during calculation?
-          let fingerprintAfter = '';
+          let statusAfter: StatusScan | null = null;
           try {
-            fingerprintAfter = await statusFingerprint(this.path, this.opts.logger);
+            statusAfter = await scanStatus(this.path, this.opts.logger);
           } catch {
-            fingerprintAfter = '';
+            statusAfter = null;
           }
-          if (fingerprintAfter && fingerprintAfter !== fingerprintBefore) {
+          if (statusAfter) this.status = statusAfter;
+          if (statusAfter && statusSignature(statusAfter) !== statusSignature(statusBefore)) {
             this.recomputeRequested = true; // discard result, calculate once more
             continue;
           }
